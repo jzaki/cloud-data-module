@@ -135,7 +135,11 @@ StdLogosResult CloudDataModuleImpl::put(const std::string& collectionId, const s
             return {false, {}, "put(): json must be a flat JSON object"};
         }
 
-        auto ops = store_->put(collectionId, docId, jsonStr, peerId_, clock_);
+        std::vector<CrdtOp> ops;
+        {
+            std::lock_guard<std::mutex> clockLock(clockMutex_);
+            ops = store_->put(collectionId, docId, jsonStr, peerId_, clock_);
+        }
 
         auto materialized = store_->get(collectionId, docId);
         documentChanged(collectionId, docId, materialized.value_or("{}"), "local");
@@ -193,7 +197,11 @@ StdLogosResult CloudDataModuleImpl::remove(const std::string& collectionId, cons
     if (!initialized_) return {false, {}, "cloud_data_module not initialized"};
 
     try {
-        CrdtOp op = store_->remove(collectionId, docId, peerId_, clock_);
+        CrdtOp op;
+        {
+            std::lock_guard<std::mutex> clockLock(clockMutex_);
+            op = store_->remove(collectionId, docId, peerId_, clock_);
+        }
 
         auto materialized = store_->get(collectionId, docId);
         documentChanged(collectionId, docId, materialized.value_or("{}"), "local");
@@ -233,7 +241,11 @@ void CloudDataModuleImpl::handleIncomingOp(const std::vector<uint8_t>& payload) 
     CrdtOp op;
     if (!sync_engine::decodeOp(payload, collectionId, op)) return;
 
-    ApplyResult result = store_->applyRemoteOp(collectionId, op, clock_);
+    ApplyResult result;
+    {
+        std::lock_guard<std::mutex> clockLock(clockMutex_);
+        result = store_->applyRemoteOp(collectionId, op, clock_);
+    }
     if (!result.changed) return;
 
     documentChanged(collectionId, op.docId, result.materializedJson, "remote");
@@ -395,7 +407,11 @@ void CloudDataModuleImpl::applySnapshotOps(const std::string& collectionId, cons
         CrdtOp op;
         if (!sync_engine::decodeOp(bytes, decodedCollectionId, op)) continue;
 
-        ApplyResult result = store_->applyRemoteOp(collectionId, op, clock_);
+        ApplyResult result;
+        {
+            std::lock_guard<std::mutex> clockLock(clockMutex_);
+            result = store_->applyRemoteOp(collectionId, op, clock_);
+        }
         if (result.changed) {
             documentChanged(collectionId, op.docId, result.materializedJson, "remote");
         }

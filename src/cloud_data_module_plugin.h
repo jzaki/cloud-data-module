@@ -149,7 +149,14 @@ private:
     static constexpr int kSnapshotOpThreshold = 50;
 
     std::unique_ptr<CloudDataStore> store_;
+    // clock_ is mutated by put()/remove() (called synchronously by this
+    // module's own caller) and by handleIncomingOp()/applySnapshotOps()
+    // (invoked from delivery_module/storage_module's event-delivery
+    // thread(s)). HybridLogicalClock has no internal locking (see hlc.h),
+    // so every call site that touches it takes clockMutex_ for the whole
+    // store_ call that ticks/updates it.
     HybridLogicalClock clock_;
+    std::mutex clockMutex_;
     std::string peerId_;
     std::string dataDir_;
     bool initialized_ = false;
