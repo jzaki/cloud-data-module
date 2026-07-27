@@ -122,6 +122,11 @@ CrdtType CloudDataStore::inferFieldType(const std::string& collectionId, const s
 }
 
 uint64_t CloudDataStore::nextPeerCounter(const std::string& peerId) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return nextPeerCounterLocked(peerId);
+}
+
+uint64_t CloudDataStore::nextPeerCounterLocked(const std::string& peerId) {
     // Caller already holds mutex_.
     sqlite3_stmt* stmt = nullptr;
     uint64_t next = 0;
@@ -269,7 +274,7 @@ std::vector<CrdtOp> CloudDataStore::put(const std::string& collectionId, const s
     for (auto& [field, value] : obj.items()) {
         if (value.is_object() && value.size() == 1 && value.contains("$counterDelta")) {
             CrdtOp op;
-            op.opId = makeOpId(peerId, nextPeerCounter(peerId));
+            op.opId = makeOpId(peerId, nextPeerCounterLocked(peerId));
             op.docId = docId;
             op.field = field;
             op.type = CrdtType::PnCounter;
@@ -287,7 +292,7 @@ std::vector<CrdtOp> CloudDataStore::put(const std::string& collectionId, const s
             if (!value.is_array()) continue; // malformed input for a declared OR-Set field; skip
             for (const auto& tag : doc.currentOrSetTags(field)) {
                 CrdtOp removeOp;
-                removeOp.opId = makeOpId(peerId, nextPeerCounter(peerId));
+                removeOp.opId = makeOpId(peerId, nextPeerCounterLocked(peerId));
                 removeOp.docId = docId;
                 removeOp.field = field;
                 removeOp.type = CrdtType::OrSet;
@@ -299,7 +304,7 @@ std::vector<CrdtOp> CloudDataStore::put(const std::string& collectionId, const s
             }
             for (const auto& element : value) {
                 CrdtOp addOp;
-                const uint64_t seq = nextPeerCounter(peerId);
+                const uint64_t seq = nextPeerCounterLocked(peerId);
                 addOp.opId = makeOpId(peerId, seq);
                 addOp.docId = docId;
                 addOp.field = field;
@@ -313,7 +318,7 @@ std::vector<CrdtOp> CloudDataStore::put(const std::string& collectionId, const s
             }
         } else {
             CrdtOp op;
-            op.opId = makeOpId(peerId, nextPeerCounter(peerId));
+            op.opId = makeOpId(peerId, nextPeerCounterLocked(peerId));
             op.docId = docId;
             op.field = field;
             op.type = type;
@@ -339,7 +344,7 @@ CrdtOp CloudDataStore::remove(const std::string& collectionId, const std::string
     CrdtDocument& doc = getOrLoadDoc(collectionId, docId);
 
     CrdtOp op;
-    op.opId = makeOpId(peerId, nextPeerCounter(peerId));
+    op.opId = makeOpId(peerId, nextPeerCounterLocked(peerId));
     op.docId = docId;
     op.field = CrdtDocument::kDeletedField;
     op.type = CrdtType::LwwRegister;

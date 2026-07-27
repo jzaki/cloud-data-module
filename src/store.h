@@ -110,7 +110,9 @@ public:
     std::string query(const std::string& collectionId, const std::string& filterJson);
 
     /// Allocates the next per-peer monotonic counter, persisting it so it
-    /// survives a restart. Used for OR-Set tags and op ids.
+    /// survives a restart. Used for OR-Set tags and op ids. Safe to call
+    /// directly (acquires mutex_ itself) — see nextPeerCounterLocked for
+    /// the internal variant put()/remove() use while already holding it.
     uint64_t nextPeerCounter(const std::string& peerId);
 
     /// Returns every oplog row for (collectionId, docId) in HLC order — the
@@ -141,6 +143,9 @@ private:
     static std::string docKey(const std::string& collectionId, const std::string& docId);
 
     bool execSql(const std::string& sql);
+    // Caller must already hold mutex_ (used by put()/remove(), which do;
+    // the public nextPeerCounter() acquires the lock then delegates here).
+    uint64_t nextPeerCounterLocked(const std::string& peerId);
     std::vector<CrdtOp> selectOpsForDoc(const std::string& collectionId, const std::string& docId);
     void loadDocFromOplog(const std::string& collectionId, const std::string& docId, CrdtDocument& doc);
     CrdtDocument& getOrLoadDoc(const std::string& collectionId, const std::string& docId);
