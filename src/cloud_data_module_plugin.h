@@ -1,0 +1,176 @@
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include <logos_module_context.h>
+#include <logos_result.h>
+
+#include "crdt.h"
+#include "hlc.h"
+#include "store.h"
+
+/// Logos Cloud Data Module: a CRUD/local-first data interface (put/get/
+/// query/subscribe) backed by hand-rolled CRDT merge semantics (see
+/// PLAN.md), synced over `delivery_module` and made durable via
+/// `storage_module`.
+///
+/// **Node lifecycle is out of scope for this module.** `delivery_module`
+/// and `storage_module` are shared singletons (see
+/// forum-sample-app's use-delivery-module skill): this module never calls
+/// their `createNode`/`start`, only `subscribe`/`send`/`upload*`/
+/// `download*`. Some other module or the hosting app is expected to have
+/// already created and started both nodes; if neither has, sync/durability
+/// calls made by this module simply fail (local put/get/query/remove still
+/// work — they never touch the network).
+///
+/// Reads are always served from the local SQLite-backed materialized view
+/// (`CloudDataStore`) — instant and offline-capable. Writes are optimistic:
+/// applied locally first, then broadcast; remote ops are merged in as they
+/// arrive, in any order, more than once if need be (every op is idempotent
+/// by its opId).
+class CloudDataModuleImpl : public LogosModuleContext {
+public:
+    CloudDataModuleImpl();
+    ~CloudDataModuleImpl();
+
+    /// Opens the local store under `<dataDir>/cloud_data.sqlite3` and sets
+    /// this process's peer identity. Call once before put/get/query/remove/
+    /// subscribe. Returns false if the store failed to open.
+    ///
+    /// The method is synchronous.
+    bool init(const std::string& dataDir, const std::string& peerId);
+
+    /// Declares the CRDT type for one or more fields of `collectionId`,
+    /// ahead of the first put() that touches them.
+    ///
+    /// `schemaJson` is a flat JSON object mapping field name to type name:
+    /// @code{.json}
+    /// { "title": "lww", "tags": "orset", "viewCount": "pncounter" }
+    /// @endcode
+    ///
+    /// Fields never declared are inferred at put() time: a JSON array
+    /// infers OR-Set, a `{"$counterDelta": N}` object infers a PN-Counter
+    /// delta, anything else infers LWW-Register — so declareSchema() is
+    /// only required to pin a field as PN-Counter (inference can't tell "a
+    /// number" from "a counter") or to pre-empt inference for a field an
+    /// app knows will need a specific type.
+    ///
+    /// Returns StdLogosResult::success = true on success.
+    /// The method is synchronous.
+    StdLogosResult declareSchema(const std::string& collectionId, const std::string& schemaJson);
+
+    /// Optimistic local write. Merges `json` (a flat JSON object of
+    /// fields) into (collectionId, docId): applies it to local CRDT state
+    /// immediately, persists the generated ops to the oplog, updates the
+    /// materialized view, fires documentChanged(origin="local"), then
+    /// broadcasts each op via delivery_module.send() on the doc's bucketed
+    /// content topic (see sync_engine.h). The broadcast is best-effort —
+    /// put() does not wait for it, and a delivery_module send failure does
+    /// not undo the local write (outbox tracks it for retry bookkeeping;
+    /// see PLAN.md "Local store").
+    ///
+    /// Returns StdLogosResult::success = true once the local write and
+    /// persist succeed (independent of whether the broadcast went out).
+    /// The method is synchronous.
+    StdLogosResult put(const std::string& collectionId, const std::string& docId, const std::string& json);
+
+    /// Reads the materialized JSON for (collectionId, docId) from local
+    /// state — no network round-trip.
+    ///
+    /// Returns StdLogosResult::value as the JSON object string on success.
+    /// Fails if the document has never been written locally or via sync,
+    /// or if it's tombstoned (see remove()).
+    /// The method is synchronous.
+    StdLogosResult get(const std::string& collectionId, const std::string& docId);
+
+    /// Runs a simple field-equality filter against `collectionId`'s
+    /// materialized view.
+    ///
+    /// `filterJson` is a flat JSON object of required field values, ANDed;
+    /// `{}` matches every non-deleted document. `{"includeDeleted": true}`
+    /// includes tombstoned documents.
+    ///
+    /// Returns StdLogosResult::value as a JSON array of matching documents
+    /// (each with a `"docId"` field added) on success.
+    /// The method is synchronous.
+    StdLogosResult query(const std::string& collectionId, const std::string& filterJson);
+
+    /// Tombstones (collectionId, docId): a CRDT delete, not a hard row
+    /// delete, so the delete itself merges deterministically with
+    /// concurrent remote writes instead of one peer's delete silently
+    /// losing to another peer's concurrent put(). Broadcasts the tombstone
+    /// op the same way put() broadcasts writes.
+    ///
+    /// Returns StdLogosResult::success = true once the local tombstone and
+    /// persist succeed.
+    /// The method is synchronous.
+    StdLogosResult remove(const std::string& collectionId, const std::string& docId);
+
+    /// Subscribes to future changes for (collectionId, docId): joins the
+    /// delivery_module content topic for the doc's bucket (see
+    /// sync_engine.h) and the collection's snapshot-pointer topic so a peer
+    /// with no local history can bootstrap from the latest storage_module
+    /// snapshot instead of waiting for a full op replay over gossip.
+    /// Delivers future changes via documentChanged(origin="remote"); does
+    /// not replay past changes (use get()/query() for current state).
+    ///
+    /// Returns StdLogosResult::success = true once both subscriptions are
+    /// requested. The method is synchronous; completion of the underlying
+    /// delivery_module subscriptions is not separately observable.
+    StdLogosResult subscribe(const std::string& collectionId, const std::string& docId);
+
+    /// This module's version, as declared in metadata.json.
+    /// The method is synchronous.
+    std::string moduleVersion() const;
+
+    std::string name() const { return "cloud_data_module"; }
+
+logos_events:
+    /// Emitted whenever a document's materialized state changes, whether
+    /// from a local put()/remove() or a merged remote op.
+    /// `origin` is `"local"` or `"remote"`.
+    void documentChanged(const std::string& collectionId, const std::string& docId,
+                          const std::string& json, const std::string& origin);
+
+protected:
+    /// Wires delivery_module / storage_module event handlers. Framework-
+    /// provided modules() is only live from here onward — see
+    /// use-another-module skill ("Where you get modules()").
+    void onContextReady() override;
+
+private:
+    static constexpr const char* kAppName = "cloud-data";
+    static constexpr int kTopicVersion = 1;
+    static constexpr int kSnapshotOpThreshold = 50;
+
+    std::unique_ptr<CloudDataStore> store_;
+    HybridLogicalClock clock_;
+    std::string peerId_;
+    std::string dataDir_;
+    bool initialized_ = false;
+
+    std::mutex snapshotOpCountMutex_;
+    std::map<std::string, int> snapshotOpCount_; // key: collectionId + "\x1f" + docId
+
+    // Pending storage_module upload/download sessions this module started,
+    // keyed by sessionId, so the storageUploadProgress/storageDownloadDone
+    // handlers know which (collectionId, docId) a completion belongs to.
+    std::mutex pendingSessionsMutex_;
+    std::map<std::string, std::pair<std::string, std::string>> pendingUploads_;
+    std::map<std::string, std::pair<std::string, std::string>> pendingDownloads_;
+    std::map<std::string, std::string> downloadBuffers_; // sessionId -> accumulated raw bytes (each base64 chunk is decoded before appending)
+
+    void handleIncomingOp(const std::vector<uint8_t>& payload);
+    void handleSnapshotPointer(const std::vector<uint8_t>& payload);
+    void maybeSnapshot(const std::string& collectionId, const std::string& docId);
+    void beginSnapshotUpload(const std::string& collectionId, const std::string& docId);
+    void onUploadProgress(const std::string& payload);
+    void onDownloadProgress(const std::string& payload);
+    void onDownloadDone(const std::string& payload);
+    void applySnapshotOps(const std::string& collectionId, const std::string& snapshotJson);
+};
