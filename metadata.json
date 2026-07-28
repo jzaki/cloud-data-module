@@ -1,0 +1,34 @@
+{
+  "name": "cloud_data_module",
+  "display_name": "Cloud Data Module",
+  "version": "0.1.0",
+  "description": "CRUD/local-first data interface (put/get/query/subscribe) backed by CRDT merge semantics, syncing over delivery_module and durable via storage_module",
+  "author": "Logos Core Team",
+  "type": "core",
+  "interface": "universal",
+  "codegen": {
+    "impl_header": "cloud_data_module_plugin.h"
+  },
+  "category": "data",
+  "main": "cloud_data_module_plugin",
+  "dependencies": [
+    "delivery_module",
+    "storage_module"
+  ],
+  "include": [],
+  "capabilities": [],
+
+  "nix": {
+    "packages": {
+      "build": ["sqlite"],
+      "runtime": ["sqlite", "nlohmann_json"]
+    },
+    "external_libraries": [],
+    "cmake": {
+      "find_packages": ["SQLite3"],
+      "extra_sources": [],
+      "extra_include_dirs": [],
+      "extra_link_libraries": ["SQLite::SQLite3"]
+    }
+  }
+}
