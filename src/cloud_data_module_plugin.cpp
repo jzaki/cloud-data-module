@@ -71,7 +71,26 @@ bool CloudDataModuleImpl::init(const std::string& dataDir, const std::string& pe
     store_ = std::make_unique<CloudDataStore>(dataDir);
     if (!store_->open()) return false;
     initialized_ = true;
+    ensureDeliveryNodeStarted();
     return true;
+}
+
+void CloudDataModuleImpl::ensureDeliveryNodeStarted() {
+    // Minimal config: relies on WakuNodeConf defaults for mode/preset/
+    // network, matching delivery_module's own unit-test pattern for a
+    // valid createNode() call. Any listening ports it needs are
+    // auto-assigned (see delivery_module_plugin.cpp's applyPortDefaults).
+    StdLogosResult createRes = modules().delivery_module.createNode(R"({"logLevel":"INFO"})");
+    if (!createRes.success) {
+        // "Context already initialized" means some other already-loaded
+        // module owns this delivery_module node — it's the owner's job to
+        // start it, not ours. Any other failure just means sync stays
+        // unavailable; local put/get/query/remove are unaffected.
+        return;
+    }
+
+    StdLogosResult startRes = modules().delivery_module.start();
+    (void)startRes; // best-effort: startup failure only affects sync/durability
 }
 
 std::string CloudDataModuleImpl::moduleVersion() const {

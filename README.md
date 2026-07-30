@@ -54,29 +54,39 @@ infers LWW-Register) unless pinned ahead of time with `declareSchema()` —
 see the Doxygen comments in `src/cloud_data_module_plugin.h` for the full
 contract of each method.
 
-## Node lifecycle is out of scope
+## Node lifecycle
 
 `delivery_module` and `storage_module` are shared singletons across a
-Basecamp install. This module never calls their `createNode`/`start` — only
-`subscribe`/`send`/`upload*`/`download*`. Local `put`/`get`/`query`/`remove`
-work regardless (they never touch the network), but sync and durability
-calls will simply fail until both nodes are up. The two nodes differ in
-who's expected to bring them up:
+Basecamp install, and the two differ in who's expected to bring their node
+up:
 
 - **`storage_module`** (and blockchain modules) are expected to be loaded
-  and started by the *user*, via that module's own UI app — an app
-  embedding `cloud_data_module` should assume that already happened rather
-  than start it on the user's behalf.
-- **`delivery_module`** is different: the embedding app is expected to
-  check whether `delivery_module` is already loaded and started, and
-  load/start it itself if not. It should not call `createNode`/`start`
-  unconditionally — `createNode` rejects duplicates and `start` isn't
-  idempotent, so an unconditional call breaks if some other already-loaded
-  module owns the node (e.g. `logos-chat-module`'s
-  `start_delivery_bootstrap` in `rust-lib/src/actions.rs` currently does
-  call `createNode`/`start` unconditionally on init, which is exactly the
-  pattern to avoid — see its own `TODO: delivery_module's lifecycle should
-  be owned by the host, not the consumer`).
+  and started by the *user*, via that module's own UI app. This module
+  never calls `storage_module`'s `createNode`/`start` — only
+  `upload*`/`download*` — and assumes a storage node is already up rather
+  than starting one on the user's behalf.
+- **`delivery_module`** is different: `init()` calls
+  `ensureDeliveryNodeStarted()` (see `cloud_data_module_plugin.cpp`), which
+  checks whether a node already exists by attempting `createNode()` itself.
+  If `createNode()` succeeds, this module owns the node and also calls
+  `start()`. If it fails with `"Context already initialized"`,
+  some other already-loaded module owns the node, so `start()` is *not*
+  called — starting a node you don't own isn't safe (`start()` has no
+  duplicate-start guard the way `createNode()` does). Any other
+  `createNode()` failure (bad config, etc.) is otherwise ignored: this
+  can't fail `init()`, since sync is best-effort and local
+  `put`/`get`/`query`/`remove` never touch the network regardless of
+  whether a delivery node is up.
+
+  Note that `logos-chat-module`'s `start_delivery_bootstrap` (in
+  `rust-lib/src/actions.rs`) does *not* do this check — it calls
+  `createNode`/`start` unconditionally, with its own
+  `TODO: delivery_module's lifecycle should be owned by the host, not the
+  consumer` acknowledging the gap. If `cloud_data_module` and
+  `logos-chat-module` are ever loaded together, whichever one's
+  `createNode()` runs first wins; the other's `createNode()` fails
+  harmlessly (for this module) or, for chat_module, is not itself
+  guarded against that failure.
 
 ## Known limitations (v1)
 

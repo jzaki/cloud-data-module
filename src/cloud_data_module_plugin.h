@@ -42,6 +42,18 @@ public:
     /// this process's peer identity. Call once before put/get/query/remove/
     /// subscribe. Returns false if the store failed to open.
     ///
+    /// Also ensures `delivery_module` has a running node: calls its
+    /// `createNode`/`start` if no node exists yet, or leaves it alone if
+    /// some other already-loaded module already owns one (see
+    /// ensureDeliveryNodeStarted()). This can't fail init() — sync is
+    /// best-effort and local put/get/query/remove never touch the network.
+    ///
+    /// storage_module is not started here: per the module's own lifecycle
+    /// expectations, a storage node is something the user brings up via
+    /// storage_module's own UI app, not something an embedding module
+    /// starts on their behalf (see README "Node lifecycle is out of
+    /// scope").
+    ///
     /// The method is synchronous.
     bool init(const std::string& dataDir, const std::string& peerId);
 
@@ -171,6 +183,16 @@ private:
     std::map<std::string, std::pair<std::string, std::string>> pendingUploads_;
     std::map<std::string, std::pair<std::string, std::string>> pendingDownloads_;
     std::map<std::string, std::string> downloadBuffers_; // sessionId -> accumulated raw bytes (each base64 chunk is decoded before appending)
+
+    // Brings up a delivery_module node if (and only if) none exists yet.
+    // createNode() rejects duplicates with success=false, error="Context
+    // already initialized" (see delivery_module_plugin.cpp) when some other
+    // already-loaded module owns the node — that specific failure means
+    // "not our node to start", so start() is only called on our own
+    // successful createNode(). Any other createNode failure (bad config,
+    // etc.) is logged and otherwise ignored: sync is best-effort and this
+    // must never fail init().
+    void ensureDeliveryNodeStarted();
 
     void handleIncomingOp(const std::vector<uint8_t>& payload);
     void handleSnapshotPointer(const std::vector<uint8_t>& payload);
