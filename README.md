@@ -58,27 +58,25 @@ contract of each method.
 
 `delivery_module` and `storage_module` are shared singletons across a
 Basecamp install. This module never calls their `createNode`/`start` — only
-`subscribe`/`send`/`upload*`/`download*`. Some other module or the hosting
-app is expected to have already created and started both nodes; local
-`put`/`get`/`query`/`remove` work regardless (they never touch the
-network), but sync and durability calls will simply fail until a node is
-up.
+`subscribe`/`send`/`upload*`/`download*`. Local `put`/`get`/`query`/`remove`
+work regardless (they never touch the network), but sync and durability
+calls will simply fail until both nodes are up. The two nodes differ in
+who's expected to bring them up:
 
-**As of this writing, no host actually does that bootstrap yet.**
-`logos-basecamp` auto-loads only `package_manager` at startup (see its
-`docs/spec.md`) — nothing calls `delivery_module`/`storage_module`'s
-`createNode`/`start` for you. In practice, whichever consumer currently
-wants the network bootstraps it itself: `logos-chat-module`'s
-`start_delivery_bootstrap` (`rust-lib/src/actions.rs`) calls
-`delivery_module.createNode()` then `.start()` on init, with an explicit
-`// TODO: delivery_module's lifecycle should be owned by the host, not the
-consumer` — because `createNode` rejects duplicates and `start` isn't
-idempotent, so **two self-bootstrapping consumers loaded together can't
-coexist**; only one caller's `createNode`/`start` will succeed. Until the
-host owns this, an app embedding `cloud_data_module` for real (non-local)
-sync needs to either be the one module that bootstraps `delivery_module`/
-`storage_module`, or confirm whatever else is loaded alongside it already
-has.
+- **`storage_module`** (and blockchain modules) are expected to be loaded
+  and started by the *user*, via that module's own UI app — an app
+  embedding `cloud_data_module` should assume that already happened rather
+  than start it on the user's behalf.
+- **`delivery_module`** is different: the embedding app is expected to
+  check whether `delivery_module` is already loaded and started, and
+  load/start it itself if not. It should not call `createNode`/`start`
+  unconditionally — `createNode` rejects duplicates and `start` isn't
+  idempotent, so an unconditional call breaks if some other already-loaded
+  module owns the node (e.g. `logos-chat-module`'s
+  `start_delivery_bootstrap` in `rust-lib/src/actions.rs` currently does
+  call `createNode`/`start` unconditionally on init, which is exactly the
+  pattern to avoid — see its own `TODO: delivery_module's lifecycle should
+  be owned by the host, not the consumer`).
 
 ## Known limitations (v1)
 
