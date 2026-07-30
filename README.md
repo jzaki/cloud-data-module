@@ -64,6 +64,22 @@ app is expected to have already created and started both nodes; local
 network), but sync and durability calls will simply fail until a node is
 up.
 
+**As of this writing, no host actually does that bootstrap yet.**
+`logos-basecamp` auto-loads only `package_manager` at startup (see its
+`docs/spec.md`) — nothing calls `delivery_module`/`storage_module`'s
+`createNode`/`start` for you. In practice, whichever consumer currently
+wants the network bootstraps it itself: `logos-chat-module`'s
+`start_delivery_bootstrap` (`rust-lib/src/actions.rs`) calls
+`delivery_module.createNode()` then `.start()` on init, with an explicit
+`// TODO: delivery_module's lifecycle should be owned by the host, not the
+consumer` — because `createNode` rejects duplicates and `start` isn't
+idempotent, so **two self-bootstrapping consumers loaded together can't
+coexist**; only one caller's `createNode`/`start` will succeed. Until the
+host owns this, an app embedding `cloud_data_module` for real (non-local)
+sync needs to either be the one module that bootstraps `delivery_module`/
+`storage_module`, or confirm whatever else is loaded alongside it already
+has.
+
 ## Known limitations (v1)
 
 - **No op authenticity.** Anyone subscribed to a doc's bucket topic can
