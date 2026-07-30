@@ -20,6 +20,8 @@ logos_test(
         test_sync_engine.cpp
         test_store.cpp
         test_cloud_data_module.cpp
+    GENERATED_DIR
+        ../generated_code
     EXTRA_LINK_LIBS
         SQLite::SQLite3
 )

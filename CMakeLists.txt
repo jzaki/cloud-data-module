@@ -25,6 +25,10 @@ logos_module(
         src/store.cpp
         src/sync_engine.h
         src/sync_engine.cpp
+    FIND_PACKAGES
+        SQLite3
+    LINK_LIBRARIES
+        SQLite::SQLite3
 )
 
 # Inject the module version from metadata.json so moduleVersion() reports it
