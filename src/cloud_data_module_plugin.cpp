@@ -76,11 +76,22 @@ bool CloudDataModuleImpl::init(const std::string& dataDir, const std::string& pe
 }
 
 void CloudDataModuleImpl::ensureDeliveryNodeStarted() {
-    // Minimal config: relies on WakuNodeConf defaults for mode/preset/
-    // network, matching delivery_module's own unit-test pattern for a
-    // valid createNode() call. Any listening ports it needs are
-    // auto-assigned (see delivery_module_plugin.cpp's applyPortDefaults).
-    StdLogosResult createRes = modules().delivery_module.createNode(R"({"logLevel":"INFO"})");
+    // Layered ("wrapper-less") createNode config: every key here is one the
+    // layered parser consumes, so delivery routes it through
+    // messagingOverrides and applies the structured defaults — ephemeral p2p
+    // ports, plus the host's per-instance localStoragePath.
+    //
+    // Adding any bare WakuNodeConf key (logLevel, tcpPort, relay, ...) at the
+    // top level would flip delivery's isFlatShape() check and reclassify this
+    // as the legacy flat shape, which loses both of those defaults: since
+    // logos-delivery-module#79 the module no longer zeroes listening ports on
+    // the flat path, so a flat config binds upstream's fixed defaults
+    // (tcp 60000) and side-by-side instances collide. Tuning keys belong
+    // inside messagingOverrides/channelsOverrides/kernelConf instead.
+    //
+    // No preset, so this node joins no network: sync is best-effort and the
+    // host owns real node lifecycle (see README.md "Node lifecycle").
+    StdLogosResult createRes = modules().delivery_module.createNode(R"({"mode":"Edge"})");
     if (!createRes.success) {
         // "Context already initialized" means some other already-loaded
         // module owns this delivery_module node — it's the owner's job to
