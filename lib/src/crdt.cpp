@@ -1,8 +1,10 @@
-#include "crdt.h"
+#include "cloud_data_core/crdt.h"
 
 #include <nlohmann/json.hpp>
 
 using json = nlohmann::json;
+
+namespace cloud_data_core {
 
 std::string OrSetTag::toString() const {
     return peerId + "#" + std::to_string(counter);
@@ -150,3 +152,5 @@ std::string CrdtDocument::materializeJson() const {
     obj[kDeletedField] = isDeleted();
     return obj.dump();
 }
+
+} // namespace cloud_data_core

@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <string>
 
+namespace cloud_data_core {
+
 /// Hybrid Logical Clock timestamp: a physical-time component (nanoseconds
 /// since the Unix epoch) plus a logical counter that breaks ties when
 /// multiple events share the same physical reading. Two timestamps are
@@ -61,3 +63,5 @@ private:
     HlcTimestamp state_;
     uint64_t (*nowNanosFn_)();
 };
+
+} // namespace cloud_data_core

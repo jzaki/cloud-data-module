@@ -1,24 +1,30 @@
 #pragma once
 
-#include <cstdint>
-#include <map>
 #include <memory>
-#include <mutex>
-#include <set>
 #include <string>
-#include <vector>
 
 #include <logos_module_context.h>
 #include <logos_result.h>
 
-#include "crdt.h"
-#include "hlc.h"
-#include "store.h"
+#include "cloud_data_core/engine.h"
+#include "delivery_module_transport.h"
+#include "storage_module_blob_store.h"
 
 /// Logos Cloud Data Module: a CRUD/local-first data interface (put/get/
 /// query/subscribe) backed by hand-rolled CRDT merge semantics (see
 /// PLAN.md), synced over `delivery_module` and made durable via
 /// `storage_module`.
+///
+/// This class is a thin wrapper. All of the CRUD/CRDT/sync/durability logic
+/// lives in `cloud_data_core::CloudDataEngine` (see lib/), which has no
+/// dependency on the Logos SDK; what stays here is exactly the
+/// Logos-framework glue — `LogosModuleContext`, `StdLogosResult`
+/// translation, `logos_events`, `modules()`, and node lifecycle — plus the
+/// two adapters (DeliveryModuleTransport, StorageModuleBlobStore) that
+/// implement the engine's `Transport` / `BlobStore` interfaces against this
+/// module's specific dependencies. The split exists so another module with
+/// the same `delivery_module`/`storage_module` dependencies can embed the
+/// engine with its own identity via `cloud_data_core::EngineConfig`.
 ///
 /// **Node lifecycle is out of scope for this module.** `delivery_module`
 /// and `storage_module` are shared singletons (see
@@ -174,30 +180,12 @@ private:
     static constexpr const char* kAppName = "cloud-data";
     static constexpr int kTopicVersion = 1;
     static constexpr int kSnapshotOpThreshold = 50;
+    static constexpr int64_t kStorageChunkSize = 65536;
+    static constexpr int64_t kStoreQueryTimeoutMs = 10000;
 
-    std::unique_ptr<CloudDataStore> store_;
-    // clock_ is mutated by put()/remove() (called synchronously by this
-    // module's own caller) and by handleIncomingOp()/applySnapshotOps()
-    // (invoked from delivery_module/storage_module's event-delivery
-    // thread(s)). HybridLogicalClock has no internal locking (see hlc.h),
-    // so every call site that touches it takes clockMutex_ for the whole
-    // store_ call that ticks/updates it.
-    HybridLogicalClock clock_;
-    std::mutex clockMutex_;
-    std::string peerId_;
-    std::string dataDir_;
-    bool initialized_ = false;
-
-    std::mutex snapshotOpCountMutex_;
-    std::map<std::string, int> snapshotOpCount_; // key: collectionId + "\x1f" + docId
-
-    // Pending storage_module upload/download sessions this module started,
-    // keyed by sessionId, so the storageUploadProgress/storageDownloadDone
-    // handlers know which (collectionId, docId) a completion belongs to.
-    std::mutex pendingSessionsMutex_;
-    std::map<std::string, std::pair<std::string, std::string>> pendingUploads_;
-    std::map<std::string, std::pair<std::string, std::string>> pendingDownloads_;
-    std::map<std::string, std::string> downloadBuffers_; // sessionId -> accumulated raw bytes (each base64 chunk is decoded before appending)
+    DeliveryModuleTransport transport_;
+    StorageModuleBlobStore blobStore_;
+    std::unique_ptr<cloud_data_core::CloudDataEngine> engine_;
 
     // Brings up a delivery_module node if (and only if) none exists yet.
     // createNode() rejects duplicates with success=false, error="Context
@@ -207,62 +195,8 @@ private:
     // successful createNode(). Any other createNode failure (bad config,
     // etc.) is logged and otherwise ignored: sync is best-effort and this
     // must never fail init().
+    //
+    // Stays in the wrapper rather than moving to cloud_data_core: node
+    // lifecycle is explicitly out of the library's scope.
     void ensureDeliveryNodeStarted();
-
-    // Reliable-channel bookkeeping. channelId is deliberately the content
-    // topic string itself: channel ids then agree across peers for free
-    // (they already agree on bucket topics, see sync_engine.h), and
-    // channelMessageReceived reports the channelId exactly where
-    // messageReceived reported the contentTopic, so inbound routing stays
-    // identical on both paths.
-    std::mutex channelsMutex_;
-    std::set<std::string> channels_;
-    // Latched false the first time channelCreate() fails, after which the
-    // module falls back to plain send()/subscribe(). Not hypothetical: this
-    // module tolerates a foreign-owned node, and on a kernel-only node every
-    // channel* call fails with "no reliable channel manager".
-    bool channelsAvailable_ = true;
-
-    std::mutex storePeerMutex_;
-    std::string storePeerAddr_;
-
-    // Creates (or re-opens) the reliable channel for `topic` unless one is
-    // already known. Returns false when channels are unavailable, which
-    // means the caller should use the send()/subscribe() fallback.
-    bool ensureChannel(const std::string& topic);
-
-    // Publishes one already-encoded payload on `topic`, over the topic's
-    // channel when available and plain send() otherwise. Returns the request
-    // id delivery_module issued, or "" if the publish call itself failed.
-    std::string publish(const std::string& topic, const std::vector<uint8_t>& payload);
-
-    // publish() + outbox bookkeeping. Never fails the caller: a broadcast
-    // failure only means the op waits for the next flushOutbox().
-    void broadcastOp(const std::string& topic, const std::vector<uint8_t>& payload);
-
-    // Joins `topic` for inbound messages, via a channel when available and
-    // subscribe() otherwise.
-    bool joinTopic(const std::string& topic);
-
-    // Re-sends every outbox row still pending/failed. Driven opportunistically
-    // from put()/remove()/subscribe() rather than by a background thread:
-    // this module has no event loop of its own, and the retry gap does not
-    // justify introducing one.
-    void flushOutbox();
-
-    // Replays historical ops for (collectionId, docId) from the configured
-    // store peer. Best-effort and non-fatal in every failure mode; storeQuery
-    // is flagged upstream as a kernel-backed API that may change without a
-    // deprecation cycle.
-    void backfillFromStore(const std::string& collectionId, const std::string& docId,
-                            const std::string& topic);
-
-    void handleIncomingOp(const std::vector<uint8_t>& payload);
-    void handleSnapshotPointer(const std::vector<uint8_t>& payload);
-    void maybeSnapshot(const std::string& collectionId, const std::string& docId);
-    void beginSnapshotUpload(const std::string& collectionId, const std::string& docId);
-    void onUploadProgress(const std::string& payload);
-    void onDownloadProgress(const std::string& payload);
-    void onDownloadDone(const std::string& payload);
-    void applySnapshotOps(const std::string& collectionId, const std::string& snapshotJson);
 };

@@ -6,7 +6,9 @@
 #include <string>
 #include <vector>
 
-#include "hlc.h"
+#include "cloud_data_core/hlc.h"
+
+namespace cloud_data_core {
 
 /// The three hand-rolled CRDT types a document field can be declared as
 /// (see PLAN.md "CRDT decision: Option 3"). Nested documents are modeled as
@@ -157,3 +159,5 @@ private:
     std::map<std::string, PnCounter> pnCounters_;
     std::set<std::string> appliedOpIds_;
 };
+
+} // namespace cloud_data_core

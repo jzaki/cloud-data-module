@@ -1,8 +1,10 @@
-#include "hlc.h"
+#include "cloud_data_core/hlc.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+
+namespace cloud_data_core {
 
 namespace {
 
@@ -66,3 +68,5 @@ HlcTimestamp HybridLogicalClock::update(const HlcTimestamp& remote) {
     state_ = HlcTimestamp{l, c};
     return state_;
 }
+
+} // namespace cloud_data_core

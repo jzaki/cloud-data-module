@@ -1,4 +1,4 @@
-#include "store.h"
+#include "cloud_data_core/store.h"
 
 #include <sqlite3.h>
 
@@ -6,6 +6,8 @@
 #include <sys/stat.h>
 
 using json = nlohmann::json;
+
+namespace cloud_data_core {
 
 namespace {
 
@@ -530,3 +532,5 @@ std::vector<std::string> CloudDataStore::docsForTopic(const std::string& content
     sqlite3_finalize(stmt);
     return out;
 }
+
+} // namespace cloud_data_core

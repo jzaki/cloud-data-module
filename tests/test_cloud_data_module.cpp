@@ -10,6 +10,8 @@
 #include <cstdlib>
 #include <nlohmann/json.hpp>
 
+using namespace cloud_data_core;
+
 using json = nlohmann::json;
 
 namespace {

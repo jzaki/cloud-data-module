@@ -1,5 +1,7 @@
 #include <logos_test.h>
-#include "../src/hlc.h"
+#include "cloud_data_core/hlc.h"
+
+using namespace cloud_data_core;
 
 namespace {
 uint64_t g_fakeNow = 1000;

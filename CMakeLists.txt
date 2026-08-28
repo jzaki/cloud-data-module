@@ -11,24 +11,26 @@ else()
     message(FATAL_ERROR "LogosModule.cmake not found. Set LOGOS_MODULE_BUILDER_ROOT.")
 endif()
 
+# cloud_data_core: the framework-agnostic CRDT/sync/durability engine, built
+# as an ordinary internal CMake static library (see lib/CMakeLists.txt) —
+# not the Logos external_libraries/vendor_path mechanism, since this is
+# first-party source compiled in the same tree, not a foreign prebuilt lib.
+add_subdirectory(lib)
+
 # Universal module — generated_code/ is picked up automatically by LogosModule.cmake
 logos_module(
     NAME cloud_data_module
     SOURCES
         src/cloud_data_module_plugin.h
         src/cloud_data_module_plugin.cpp
-        src/hlc.h
-        src/hlc.cpp
-        src/crdt.h
-        src/crdt.cpp
-        src/store.h
-        src/store.cpp
-        src/sync_engine.h
-        src/sync_engine.cpp
-    FIND_PACKAGES
-        SQLite3
+        src/delivery_module_transport.h
+        src/delivery_module_transport.cpp
+        src/storage_module_blob_store.h
+        src/storage_module_blob_store.cpp
+        src/base64.h
+        src/base64.cpp
     LINK_LIBRARIES
-        SQLite::SQLite3
+        cloud_data_core
 )
 
 # Inject the module version from metadata.json so moduleVersion() reports it

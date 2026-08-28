@@ -1,4 +1,4 @@
-#include "sync_engine.h"
+#include "cloud_data_core/sync_engine.h"
 
 #include <array>
 #include <cstdio>
@@ -32,7 +32,7 @@ std::string hexBucket(const std::string& docId, int bucketBytes) {
 
 } // namespace
 
-namespace sync_engine {
+namespace cloud_data_core::sync_engine {
 
 std::string contentTopicForDoc(const std::string& appName, int version,
                                 const std::string& collectionId, const std::string& docId,
@@ -43,6 +43,10 @@ std::string contentTopicForDoc(const std::string& appName, int version,
 
 std::string snapshotPointerTopic(const std::string& appName, int version, const std::string& collectionId) {
     return "/" + appName + "/" + std::to_string(version) + "/" + collectionId + "/snapshot-ptr/proto";
+}
+
+bool isSnapshotPointerTopic(const std::string& contentTopic) {
+    return contentTopic.find("/snapshot-ptr/proto") != std::string::npos;
 }
 
 std::vector<uint8_t> encodeOp(const std::string& collectionId, const CrdtOp& op) {
@@ -120,4 +124,4 @@ bool decodeOp(const std::vector<uint8_t>& bytes, std::string& collectionId, Crdt
     return true;
 }
 
-} // namespace sync_engine
+} // namespace cloud_data_core::sync_engine

@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-#include "crdt.h"
+#include "cloud_data_core/crdt.h"
 
 /// Pure protocol logic for the delivery_module bridge (see PLAN.md "Sync
 /// engine"): content-topic derivation and the op wire format. Deliberately
@@ -28,7 +28,7 @@
 /// peers agree on which topic a given doc_id belongs to), which rules out
 /// std::hash (implementation-defined, not guaranteed stable across standard
 /// library versions/vendors).
-namespace sync_engine {
+namespace cloud_data_core::sync_engine {
 
 /// Number of leading bytes of the doc_id hash used as the bucket, encoded
 /// as hex in the topic string. 1 byte (2 hex chars, 256 buckets) matches
@@ -45,6 +45,14 @@ std::string contentTopicForDoc(const std::string& appName, int version,
 /// a collection (see PLAN.md "Durability / bootstrap bridge"):
 /// `/{appName}/{version}/{collectionId}/snapshot-ptr/proto`.
 std::string snapshotPointerTopic(const std::string& appName, int version, const std::string& collectionId);
+
+/// True if `contentTopic` is a snapshot-pointer control topic (as produced
+/// by snapshotPointerTopic), false if it's a regular doc-bucket content
+/// topic (as produced by contentTopicForDoc). Lets a caller route an
+/// inbound transport message by topic shape without needing to know the
+/// topic grammar itself — snapshot pointers and ops share one inbound
+/// event on delivery_module's side.
+bool isSnapshotPointerTopic(const std::string& contentTopic);
 
 /// Wire-encodes one CrdtOp (plus the collectionId it belongs to, which
 /// doesn't travel inside CrdtOp itself) as UTF-8 JSON bytes for
@@ -65,4 +73,4 @@ std::vector<uint8_t> encodeOp(const std::string& collectionId, const CrdtOp& op)
 /// network input.
 bool decodeOp(const std::vector<uint8_t>& bytes, std::string& collectionId, CrdtOp& op);
 
-} // namespace sync_engine
+} // namespace cloud_data_core::sync_engine

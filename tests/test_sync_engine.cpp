@@ -1,5 +1,7 @@
 #include <logos_test.h>
-#include "../src/sync_engine.h"
+#include "cloud_data_core/sync_engine.h"
+
+using namespace cloud_data_core;
 
 LOGOS_TEST(content_topic_is_deterministic_for_same_doc_id) {
     std::string t1 = sync_engine::contentTopicForDoc("app", 1, "notes", "doc1");

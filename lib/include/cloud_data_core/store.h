@@ -7,11 +7,13 @@
 #include <string>
 #include <vector>
 
-#include "crdt.h"
-#include "hlc.h"
+#include "cloud_data_core/crdt.h"
+#include "cloud_data_core/hlc.h"
 
 struct sqlite3;
 struct sqlite3_stmt;
+
+namespace cloud_data_core {
 
 /// One row parked in `outbox` — a broadcast the sync engine still needs to
 /// (re)issue or is waiting to hear the outcome of. `status` moves to "sent"
@@ -162,3 +164,5 @@ private:
     void persistOp(const CrdtOp& op, const std::string& collectionId);
     void persistMaterialized(const std::string& collectionId, const std::string& docId, const CrdtDocument& doc);
 };
+
+} // namespace cloud_data_core
