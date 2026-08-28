@@ -44,6 +44,11 @@ CREATE TABLE IF NOT EXISTS outbox (
     status TEXT NOT NULL DEFAULT 'pending'
 );
 
+-- pendingOutbox() runs on every put()/remove()/subscribe() to drive retries,
+-- and outbox keeps resolved rows, so filtering by status must not degrade
+-- into a full scan as the table grows.
+CREATE INDEX IF NOT EXISTS idx_outbox_status ON outbox(status);
+
 CREATE TABLE IF NOT EXISTS subscriptions (
     content_topic TEXT NOT NULL,
     doc_id TEXT NOT NULL,
@@ -473,11 +478,20 @@ void CloudDataStore::markOutboxStatus(const std::string& requestId, const std::s
     sqlite3_finalize(stmt);
 }
 
+void CloudDataStore::deleteOutbox(const std::string& requestId) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    sqlite3_stmt* stmt = nullptr;
+    sqlite3_prepare_v2(db_, "DELETE FROM outbox WHERE request_id = ?1;", -1, &stmt, nullptr);
+    sqlite3_bind_text(stmt, 1, requestId.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+}
+
 std::vector<OutboxEntry> CloudDataStore::pendingOutbox() {
     std::lock_guard<std::mutex> lock(mutex_);
     std::vector<OutboxEntry> out;
     sqlite3_stmt* stmt = nullptr;
-    sqlite3_prepare_v2(db_, "SELECT request_id, content_topic, payload, status FROM outbox WHERE status = 'pending';",
+    sqlite3_prepare_v2(db_, "SELECT request_id, content_topic, payload, status FROM outbox WHERE status IN ('pending','failed');",
                         -1, &stmt, nullptr);
     while (sqlite3_step(stmt) == SQLITE_ROW) {
         OutboxEntry entry;

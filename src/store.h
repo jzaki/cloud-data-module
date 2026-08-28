@@ -13,8 +13,10 @@
 struct sqlite3;
 struct sqlite3_stmt;
 
-/// One row parked in `outbox` — a delivery_module.send() the sync engine
-/// still needs to (re)issue or is waiting to hear the outcome of.
+/// One row parked in `outbox` — a broadcast the sync engine still needs to
+/// (re)issue or is waiting to hear the outcome of. `status` moves to "sent"
+/// or "failed" when delivery_module reports the outcome via
+/// channelMessageSent / channelMessageError.
 struct OutboxEntry {
     std::string requestId;
     std::string contentTopic;
@@ -123,9 +125,15 @@ public:
     /// included, rather than trusting a flattened JSON view.
     std::vector<CrdtOp> opsForDoc(const std::string& collectionId, const std::string& docId);
 
-    // --- Outbox (delivery_module.send() tracking) --------------------------
+    // --- Outbox (broadcast tracking) ---------------------------------------
     void enqueueOutbox(const std::string& requestId, const std::string& contentTopic, const std::string& payload);
     void markOutboxStatus(const std::string& requestId, const std::string& status);
+    /// Drops a row outright. Used when a retry re-issues a row under a new
+    /// request id, since request_id is the primary key.
+    void deleteOutbox(const std::string& requestId);
+    /// Every row still awaiting delivery: both "pending" (issued, no outcome
+    /// reported yet) and "failed" (delivery_module reported an error). Both
+    /// are re-issued by the sync engine's opportunistic outbox flush.
     std::vector<OutboxEntry> pendingOutbox();
 
     // --- Subscriptions bookkeeping ------------------------------------------
