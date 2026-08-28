@@ -2,11 +2,11 @@
   description = "Logos Cloud Data Module";
 
   inputs = {
-    logos-module-builder.url = "github:logos-co/logos-module-builder/0.2.5";
+    logos-module-builder.url = "github:logos-co/logos-module-builder/0.2.6";
     nix-bundle-lgx.url = "github:logos-co/nix-bundle-lgx";
-    delivery_module.url = "github:logos-co/logos-delivery-module/v0.1.3";
+    delivery_module.url = "github:logos-co/logos-delivery-module/v0.2.1";
     delivery_module.inputs.logos-module-builder.follows = "logos-module-builder";
-    storage_module.url = "github:logos-co/logos-storage-module/v2.0.1";
+    storage_module.url = "github:logos-co/logos-storage-module/v2.1.2";
     storage_module.inputs.logos-module-builder.follows = "logos-module-builder";
   };
 
