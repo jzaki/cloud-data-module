@@ -9,29 +9,65 @@ Automerge/Yrs, and the trade-offs that decision carries.
 
 ## Architecture
 
-- **`src/hlc.{h,cpp}`** — a Hybrid Logical Clock: physical time plus a
-  logical counter, with `(hlc, peer_id)` as the deterministic tiebreak used
+Almost all of this module's logic lives in **`lib/`**, a standalone,
+framework-agnostic C++ library (`cloud_data_core`, built as an ordinary
+internal CMake static-library target — see `lib/CMakeLists.txt`) with zero
+dependency on the Logos SDK. `src/` is a thin wrapper: the only code with
+any Logos-framework awareness (`LogosModuleContext`, `StdLogosResult`,
+`logos_events`, `modules()`, node lifecycle). This split exists so the CRUD/
+CRDT/sync/durability engine can eventually be reused by a different module
+with the same `delivery_module`/`storage_module` dependencies, without
+dragging along anything module-specific — see `lib/include/cloud_data_core/`
+for the library's own doc comments (`transport.h`, `blob_store.h`, and
+`engine.h` in particular describe the reuse-oriented design).
+
+**`lib/`:**
+
+- **`hlc.{h,cpp}`** — a Hybrid Logical Clock: physical time plus a logical
+  counter, with `(hlc, peer_id)` as the deterministic tiebreak used
   everywhere two concurrent writes need a total order.
-- **`src/crdt.{h,cpp}`** — the three hand-rolled CRDT types (LWW-Register,
+- **`crdt.{h,cpp}`** — the three hand-rolled CRDT types (LWW-Register,
   OR-Set, PN-Counter) and `CrdtDocument`, which merges them into a flat
   per-field document. Every op is idempotent by `opId`, so it's safe to
   apply out of order or more than once — there is no stateful per-peer sync
   handshake anywhere in this module.
-- **`src/store.{h,cpp}`** — the embedded SQLite-backed local store
+- **`store.{h,cpp}`** — the embedded SQLite-backed local store
   (`oplog`/`documents`/`outbox`/`subscriptions`, plus a `peer_sequence`
   table for restart-safe op/tag ids). Reads are always served from
   `documents.materialized_json`; `oplog` is authoritative and replayable.
-- **`src/sync_engine.{h,cpp}`** — pure protocol logic: LIP-23 content-topic
+- **`sync_engine.{h,cpp}`** — pure protocol logic: LIP-23 content-topic
   derivation (bucketed by a stable hash of `doc_id`, per the
-  [content-topics privacy guidance](https://docs.logos.co/messaging/concepts/content-topics))
-  and the JSON wire format for a `CrdtOp`. Has no dependency on
-  `LogosModuleContext`.
-- **`src/cloud_data_module_plugin.{h,cpp}`** — `CloudDataModuleImpl`, the
-  module's public API and the only place that calls `modules()`. Wires
-  `delivery_module`'s `messageReceived` (routing regular ops vs
-  snapshot-pointer control messages by topic shape) and `storage_module`'s
-  upload/download progress events for the periodic
-  snapshot-then-CID-pointer durability bridge.
+  [content-topics privacy guidance](https://docs.logos.co/messaging/concepts/content-topics)),
+  topic-shape routing (`isSnapshotPointerTopic`), and the JSON wire format
+  for a `CrdtOp`.
+- **`transport.h`** / **`blob_store.h`** — the two abstract interfaces
+  `CloudDataEngine` talks to instead of `modules()` directly: `Transport`
+  (outbound pub/sub — mirrors `delivery_module`'s `send`/`subscribe`/
+  `unsubscribe`) and `BlobStore` (mirrors `storage_module`'s chunked
+  upload/download session API). A module embedding this library supplies
+  its own small adapter implementing each, the way `src/` does below.
+- **`engine.h`/`engine.cpp`** — `CloudDataEngine`, the orchestrator: owns
+  the local store and clock, and implements `put`/`get`/`query`/`remove`/
+  `subscribe`, the snapshot-threshold policy, and the full snapshot-upload
+  and bootstrap-download flows — everything the module does except the
+  Logos-framework glue. Configured per embedding module via `EngineConfig`
+  (app name, topic version, snapshot threshold) rather than hardcoding one
+  module's identity.
+
+**`src/`:**
+
+- **`cloud_data_module_plugin.{h,cpp}`** — `CloudDataModuleImpl`, the
+  module's public API and the only place that calls `modules()`. Constructs
+  a `CloudDataEngine` wired to the two adapters below; every public method
+  is a thin `EngineResult` → `StdLogosResult` translation. Also owns
+  node-lifecycle bootstrap (`ensureDeliveryNodeStarted`), which is
+  explicitly out of the library's scope.
+- **`delivery_module_transport.{h,cpp}`** — implements `Transport` by
+  forwarding to `modules().delivery_module.*`.
+- **`storage_module_blob_store.{h,cpp}`** — implements `BlobStore` by
+  forwarding to `modules().storage_module.*`, and owns all `storage_module`
+  wire-format knowledge (JSON envelope parsing, base64 chunk decoding) for
+  its three async progress/completion events.
 
 ## Public API
 

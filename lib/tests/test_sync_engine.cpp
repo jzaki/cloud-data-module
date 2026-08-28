@@ -1,5 +1,7 @@
 #include <logos_test.h>
-#include "../src/sync_engine.h"
+#include "cloud_data_core/sync_engine.h"
+
+using namespace cloud_data_core;
 
 LOGOS_TEST(content_topic_is_deterministic_for_same_doc_id) {
     std::string t1 = sync_engine::contentTopicForDoc("app", 1, "notes", "doc1");
@@ -35,6 +37,16 @@ LOGOS_TEST(snapshot_pointer_topic_is_distinct_from_doc_topics) {
     std::string ptrTopic = sync_engine::snapshotPointerTopic("app", 1, "notes");
     LOGOS_ASSERT_NE(docTopic, ptrTopic);
     LOGOS_ASSERT_TRUE(ptrTopic.find("snapshot-ptr") != std::string::npos);
+}
+
+LOGOS_TEST(snapshot_pointer_topic_is_recognized_as_such) {
+    std::string ptrTopic = sync_engine::snapshotPointerTopic("app", 1, "notes");
+    LOGOS_ASSERT_TRUE(sync_engine::isSnapshotPointerTopic(ptrTopic));
+}
+
+LOGOS_TEST(regular_content_topic_is_not_recognized_as_snapshot_pointer) {
+    std::string docTopic = sync_engine::contentTopicForDoc("app", 1, "notes", "doc1");
+    LOGOS_ASSERT_FALSE(sync_engine::isSnapshotPointerTopic(docTopic));
 }
 
 LOGOS_TEST(encode_decode_op_roundtrips_lww_register) {

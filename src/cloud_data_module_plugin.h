@@ -1,23 +1,28 @@
 #pragma once
 
-#include <cstdint>
-#include <map>
 #include <memory>
-#include <mutex>
 #include <string>
-#include <vector>
 
 #include <logos_module_context.h>
 #include <logos_result.h>
 
-#include "crdt.h"
-#include "hlc.h"
-#include "store.h"
+#include "cloud_data_core/engine.h"
+#include "delivery_module_transport.h"
+#include "storage_module_blob_store.h"
 
 /// Logos Cloud Data Module: a CRUD/local-first data interface (put/get/
 /// query/subscribe) backed by hand-rolled CRDT merge semantics (see
 /// PLAN.md), synced over `delivery_module` and made durable via
 /// `storage_module`.
+///
+/// This class is the thin Logos-framework wrapper: LogosModuleContext
+/// subclassing, StdLogosResult/JSON-string translation, logos_events
+/// emission, and node-lifecycle bootstrap. The actual CRUD/CRDT/sync/
+/// durability logic lives in cloud_data_core::CloudDataEngine (see
+/// lib/include/cloud_data_core/engine.h) — this wrapper constructs it with
+/// two small adapters (DeliveryModuleTransport, StorageModuleBlobStore)
+/// that implement the engine's Transport/BlobStore interfaces by forwarding
+/// to modules().delivery_module / modules().storage_module.
 ///
 /// **Node lifecycle is out of scope for this module.** `delivery_module`
 /// and `storage_module` are shared singletons (see
@@ -28,11 +33,10 @@
 /// calls made by this module simply fail (local put/get/query/remove still
 /// work — they never touch the network).
 ///
-/// Reads are always served from the local SQLite-backed materialized view
-/// (`CloudDataStore`) — instant and offline-capable. Writes are optimistic:
-/// applied locally first, then broadcast; remote ops are merged in as they
-/// arrive, in any order, more than once if need be (every op is idempotent
-/// by its opId).
+/// Reads are always served from the local SQLite-backed materialized view.
+/// Writes are optimistic: applied locally first, then broadcast; remote ops
+/// are merged in as they arrive, in any order, more than once if need be
+/// (every op is idempotent by its opId).
 class CloudDataModuleImpl : public LogosModuleContext {
 public:
     CloudDataModuleImpl();
@@ -159,30 +163,11 @@ private:
     static constexpr const char* kAppName = "cloud-data";
     static constexpr int kTopicVersion = 1;
     static constexpr int kSnapshotOpThreshold = 50;
+    static constexpr int64_t kStorageChunkSize = 65536;
 
-    std::unique_ptr<CloudDataStore> store_;
-    // clock_ is mutated by put()/remove() (called synchronously by this
-    // module's own caller) and by handleIncomingOp()/applySnapshotOps()
-    // (invoked from delivery_module/storage_module's event-delivery
-    // thread(s)). HybridLogicalClock has no internal locking (see hlc.h),
-    // so every call site that touches it takes clockMutex_ for the whole
-    // store_ call that ticks/updates it.
-    HybridLogicalClock clock_;
-    std::mutex clockMutex_;
-    std::string peerId_;
-    std::string dataDir_;
-    bool initialized_ = false;
-
-    std::mutex snapshotOpCountMutex_;
-    std::map<std::string, int> snapshotOpCount_; // key: collectionId + "\x1f" + docId
-
-    // Pending storage_module upload/download sessions this module started,
-    // keyed by sessionId, so the storageUploadProgress/storageDownloadDone
-    // handlers know which (collectionId, docId) a completion belongs to.
-    std::mutex pendingSessionsMutex_;
-    std::map<std::string, std::pair<std::string, std::string>> pendingUploads_;
-    std::map<std::string, std::pair<std::string, std::string>> pendingDownloads_;
-    std::map<std::string, std::string> downloadBuffers_; // sessionId -> accumulated raw bytes (each base64 chunk is decoded before appending)
+    DeliveryModuleTransport transport_;
+    StorageModuleBlobStore blobStore_;
+    std::unique_ptr<cloud_data_core::CloudDataEngine> engine_;
 
     // Brings up a delivery_module node if (and only if) none exists yet.
     // createNode() rejects duplicates with success=false, error="Context
@@ -193,13 +178,4 @@ private:
     // etc.) is logged and otherwise ignored: sync is best-effort and this
     // must never fail init().
     void ensureDeliveryNodeStarted();
-
-    void handleIncomingOp(const std::vector<uint8_t>& payload);
-    void handleSnapshotPointer(const std::vector<uint8_t>& payload);
-    void maybeSnapshot(const std::string& collectionId, const std::string& docId);
-    void beginSnapshotUpload(const std::string& collectionId, const std::string& docId);
-    void onUploadProgress(const std::string& payload);
-    void onDownloadProgress(const std::string& payload);
-    void onDownloadDone(const std::string& payload);
-    void applySnapshotOps(const std::string& collectionId, const std::string& snapshotJson);
 };

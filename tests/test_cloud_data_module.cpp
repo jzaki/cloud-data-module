@@ -1,8 +1,10 @@
-// These tests exercise CloudDataModuleImpl's orchestration (put/get/query/
-// remove/subscribe wired to mocked delivery_module/storage_module calls via
-// LogosTestContext) rather than just the pure HLC/CRDT/store/sync_engine
-// logic covered elsewhere. See testing-modules skill ("Mocking Other
-// Modules") in logos-dev-boost.
+// These tests exercise CloudDataModuleImpl's wiring to Logos-framework
+// concerns (StdLogosResult/JSON translation, node-lifecycle bootstrap, and
+// that put()/subscribe() actually reach the mocked delivery_module through
+// the engine + adapter chain) rather than CRDT/sync/durability orchestration
+// logic — that's now covered, with much richer fakes and no Logos mocking
+// needed, by lib/tests/test_engine.cpp. See testing-modules skill ("Mocking
+// Other Modules") in logos-dev-boost.
 
 #include <logos_test.h>
 #include "../src/cloud_data_module_plugin.h"
@@ -47,38 +49,6 @@ LOGOS_TEST(put_broadcasts_via_delivery_module_and_fires_local_event) {
     LOGOS_ASSERT(t.eventEmitted("documentChanged"));
 }
 
-LOGOS_TEST(get_reads_local_state_without_touching_delivery_module) {
-    auto t = LogosTestContext("cloud_data_module");
-    mockDeliveryNodeBootstrap(t);
-    t.mockModule("delivery_module", "send").returns(std::string("request-1"));
-
-    CloudDataModuleImpl impl;
-    t.init(&impl);
-    LOGOS_ASSERT_TRUE(impl.init(makeTempDir(), "peerA"));
-
-    impl.put("notes", "doc1", "{\"title\":\"Hello\"}");
-    StdLogosResult result = impl.get("notes", "doc1");
-
-    LOGOS_ASSERT_TRUE(result.success);
-    LOGOS_ASSERT_EQ(result.value["title"].get<std::string>(), std::string("Hello"));
-}
-
-LOGOS_TEST(get_fails_for_a_removed_document) {
-    auto t = LogosTestContext("cloud_data_module");
-    mockDeliveryNodeBootstrap(t);
-    t.mockModule("delivery_module", "send").returns(std::string("request-1"));
-
-    CloudDataModuleImpl impl;
-    t.init(&impl);
-    LOGOS_ASSERT_TRUE(impl.init(makeTempDir(), "peerA"));
-
-    impl.put("notes", "doc1", "{\"title\":\"Hello\"}");
-    impl.remove("notes", "doc1");
-
-    StdLogosResult result = impl.get("notes", "doc1");
-    LOGOS_ASSERT_FALSE(result.success);
-}
-
 LOGOS_TEST(subscribe_joins_both_the_doc_topic_and_the_snapshot_pointer_topic) {
     auto t = LogosTestContext("cloud_data_module");
     mockDeliveryNodeBootstrap(t);
@@ -91,18 +61,6 @@ LOGOS_TEST(subscribe_joins_both_the_doc_topic_and_the_snapshot_pointer_topic) {
     StdLogosResult result = impl.subscribe("notes", "doc1");
     LOGOS_ASSERT_TRUE(result.success);
     LOGOS_ASSERT_EQ(t.moduleCallCount("delivery_module", "subscribe"), 2);
-}
-
-LOGOS_TEST(put_rejects_non_object_json) {
-    auto t = LogosTestContext("cloud_data_module");
-    mockDeliveryNodeBootstrap(t);
-
-    CloudDataModuleImpl impl;
-    t.init(&impl);
-    LOGOS_ASSERT_TRUE(impl.init(makeTempDir(), "peerA"));
-
-    StdLogosResult result = impl.put("notes", "doc1", "[1,2,3]");
-    LOGOS_ASSERT_FALSE(result.success);
 }
 
 LOGOS_TEST(methods_fail_gracefully_before_init) {

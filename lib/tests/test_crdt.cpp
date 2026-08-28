@@ -1,8 +1,9 @@
 #include <logos_test.h>
-#include "../src/crdt.h"
+#include "cloud_data_core/crdt.h"
 
 #include <nlohmann/json.hpp>
 using json = nlohmann::json;
+using namespace cloud_data_core;
 
 LOGOS_TEST(lww_register_later_hlc_wins) {
     LwwRegister reg;
