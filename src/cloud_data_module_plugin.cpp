@@ -26,6 +26,11 @@ namespace {
 // streaming (not implemented yet — see beginSnapshotUpload).
 constexpr int64_t kStorageChunkSize = 65536;
 
+// Timeout handed to delivery_module.storeQuery() for cold-start backfill.
+// Bounded deliberately: backfill runs inline in subscribe(), so a store peer
+// that never answers must not hang the caller indefinitely.
+constexpr int64_t kStoreQueryTimeoutMs = 10000;
+
 // Minimal RFC 4648 base64 decoder. storage_module's downloadChunks()
 // delivers each chunk independently base64-encoded (see
 // storage_module_plugin.h's storageDownloadProgress payload); decoding each
@@ -76,11 +81,22 @@ bool CloudDataModuleImpl::init(const std::string& dataDir, const std::string& pe
 }
 
 void CloudDataModuleImpl::ensureDeliveryNodeStarted() {
-    // Minimal config: relies on WakuNodeConf defaults for mode/preset/
-    // network, matching delivery_module's own unit-test pattern for a
-    // valid createNode() call. Any listening ports it needs are
-    // auto-assigned (see delivery_module_plugin.cpp's applyPortDefaults).
-    StdLogosResult createRes = modules().delivery_module.createNode(R"({"logLevel":"INFO"})");
+    // Layered ("wrapper-less") createNode config: every key here is one the
+    // layered parser consumes, so delivery routes it through
+    // messagingOverrides and applies the structured defaults — ephemeral p2p
+    // ports, plus the host's per-instance localStoragePath.
+    //
+    // Adding any bare WakuNodeConf key (logLevel, tcpPort, relay, ...) at the
+    // top level would flip delivery's isFlatShape() check and reclassify this
+    // as the legacy flat shape, which loses both of those defaults: since
+    // logos-delivery-module#79 the module no longer zeroes listening ports on
+    // the flat path, so a flat config binds upstream's fixed defaults
+    // (tcp 60000) and side-by-side instances collide. Tuning keys belong
+    // inside messagingOverrides/channelsOverrides/kernelConf instead.
+    //
+    // No preset, so this node joins no network: sync is best-effort and the
+    // host owns real node lifecycle (see README.md "Node lifecycle").
+    StdLogosResult createRes = modules().delivery_module.createNode(R"({"mode":"Edge"})");
     if (!createRes.success) {
         // "Context already initialized" means some other already-loaded
         // module owns this delivery_module node — it's the owner's job to
@@ -91,6 +107,134 @@ void CloudDataModuleImpl::ensureDeliveryNodeStarted() {
 
     StdLogosResult startRes = modules().delivery_module.start();
     (void)startRes; // best-effort: startup failure only affects sync/durability
+}
+
+bool CloudDataModuleImpl::ensureChannel(const std::string& topic) {
+    {
+        std::lock_guard<std::mutex> lock(channelsMutex_);
+        if (!channelsAvailable_) return false;
+        if (channels_.count(topic) != 0) return true;
+    }
+
+    // An unknown channel id is not an error for channelExists(), so "false"
+    // just means "not open in this node yet" — including after a restart,
+    // where the persisted channel state survives and channelCreate()
+    // re-opens it rather than starting from scratch.
+    bool open = false;
+    StdLogosResult exists = modules().delivery_module.channelExists(topic);
+    if (exists.success && exists.value.is_string()) {
+        open = exists.value.get<std::string>() == "true";
+    }
+
+    if (!open) {
+        // channelId == contentTopic: see the channels_ comment in the header.
+        StdLogosResult created = modules().delivery_module.channelCreate(topic, topic, peerId_);
+        if (!created.success) {
+            std::lock_guard<std::mutex> lock(channelsMutex_);
+            channelsAvailable_ = false;
+            return false;
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(channelsMutex_);
+    channels_.insert(topic);
+    return true;
+}
+
+std::string CloudDataModuleImpl::publish(const std::string& topic,
+                                          const std::vector<uint8_t>& payload) {
+    StdLogosResult res = ensureChannel(topic)
+        ? modules().delivery_module.channelSend(topic, payload)
+        : modules().delivery_module.send(topic, payload);
+    if (!res.success || !res.value.is_string()) return {};
+    return res.value.get<std::string>();
+}
+
+void CloudDataModuleImpl::broadcastOp(const std::string& topic,
+                                       const std::vector<uint8_t>& payload) {
+    const std::string payloadText(payload.begin(), payload.end());
+    std::string requestId = publish(topic, payload);
+    if (requestId.empty()) {
+        // The publish call itself failed, so there is no request id to key
+        // the row by and no event will ever resolve it. Park it under a
+        // locally generated id anyway: without a row, a failed broadcast
+        // would be lost entirely rather than retried by flushOutbox().
+        requestId = "local-" + std::to_string(store_->nextPeerCounter(peerId_));
+    }
+    store_->enqueueOutbox(requestId, topic, payloadText);
+}
+
+bool CloudDataModuleImpl::joinTopic(const std::string& topic) {
+    if (ensureChannel(topic)) return true;
+    return modules().delivery_module.subscribe(topic).success;
+}
+
+void CloudDataModuleImpl::flushOutbox() {
+    if (!store_) return;
+
+    for (const auto& entry : store_->pendingOutbox()) {
+        const std::vector<uint8_t> payload(entry.payload.begin(), entry.payload.end());
+        const std::string requestId = publish(entry.contentTopic, payload);
+        if (requestId.empty() || requestId == entry.requestId) continue;
+
+        // request_id is the primary key, so a re-issued row moves to the new
+        // id rather than leaving a duplicate behind under the old one.
+        store_->deleteOutbox(entry.requestId);
+        store_->enqueueOutbox(requestId, entry.contentTopic, entry.payload);
+    }
+}
+
+StdLogosResult CloudDataModuleImpl::setStorePeer(const std::string& peerAddr) {
+    std::lock_guard<std::mutex> lock(storePeerMutex_);
+    storePeerAddr_ = peerAddr;
+    return {true, {}, ""};
+}
+
+void CloudDataModuleImpl::backfillFromStore(const std::string& collectionId,
+                                             const std::string& docId,
+                                             const std::string& topic) {
+    std::string peerAddr;
+    {
+        std::lock_guard<std::mutex> lock(storePeerMutex_);
+        peerAddr = storePeerAddr_;
+    }
+    if (peerAddr.empty()) return;
+
+    // Only useful for a cold start: a peer that already has local history
+    // will converge through live ops and the snapshot-pointer path.
+    if (store_->get(collectionId, docId).has_value()) return;
+
+    json storeQueryReq;
+    storeQueryReq["requestId"] =
+        "cloud-data-backfill-" + std::to_string(store_->nextPeerCounter(peerId_));
+    storeQueryReq["includeData"] = true;
+    storeQueryReq["paginationForward"] = true;
+    storeQueryReq["contentTopics"] = json::array({topic});
+
+    StdLogosResult res =
+        modules().delivery_module.storeQuery(storeQueryReq.dump(), peerAddr, kStoreQueryTimeoutMs);
+    if (!res.success) return; // best-effort: storeQuery is explicitly unstable upstream
+
+    // StoreQueryResponseHex: { "messages": [ { "message": { "payload": base64 } } ] }.
+    // The response reaches us either already parsed or as a JSON string,
+    // depending on how the generated wrapper surfaces the FFI payload.
+    json response = res.value;
+    if (response.is_string()) {
+        response = json::parse(response.get<std::string>(), nullptr, false);
+    }
+    if (response.is_discarded() || !response.is_object() || !response.contains("messages")) return;
+    const json& messages = response["messages"];
+    if (!messages.is_array()) return;
+
+    for (const auto& entry : messages) {
+        if (!entry.is_object() || !entry.contains("message")) continue;
+        const json& message = entry["message"];
+        if (!message.is_object() || !message.contains("payload")) continue;
+        if (!message["payload"].is_string()) continue;
+
+        const std::string decoded = base64Decode(message["payload"].get<std::string>());
+        handleIncomingOp(std::vector<uint8_t>(decoded.begin(), decoded.end()));
+    }
 }
 
 std::string CloudDataModuleImpl::moduleVersion() const {
@@ -110,6 +254,61 @@ void CloudDataModuleImpl::onContextReady() {
             } else {
                 handleIncomingOp(payload);
             }
+        });
+
+    // Registered alongside — not instead of — onMessageReceived: the module
+    // uses channels when the node supports them and plain send()/subscribe()
+    // otherwise, and a host-owned node can be either. Both handlers are
+    // idempotent by opId (see store_->applyRemoteOp), so an op that somehow
+    // arrives on both paths merges once and is dropped the second time.
+    modules().delivery_module.onChannelMessageReceived(
+        [this](const std::string& channelId, const std::string& senderId,
+               const std::vector<uint8_t>& payload, int64_t timestamp) {
+            (void)senderId;
+            (void)timestamp;
+            // channelId is the content topic (see ensureChannel), so the
+            // same topic-shape routing as the subscribe() path applies.
+            if (channelId.find("/snapshot-ptr/proto") != std::string::npos) {
+                handleSnapshotPointer(payload);
+            } else {
+                handleIncomingOp(payload);
+            }
+        });
+
+    // The outbox has always recorded a row per broadcast; these two events
+    // are what finally resolve those rows, and what lets flushOutbox() tell
+    // a delivered op from one that needs re-sending.
+    modules().delivery_module.onChannelMessageSent(
+        [this](const std::string& channelId, const std::string& requestId, int64_t timestamp) {
+            (void)channelId;
+            (void)timestamp;
+            if (store_) store_->markOutboxStatus(requestId, "sent");
+        });
+    modules().delivery_module.onChannelMessageError(
+        [this](const std::string& channelId, const std::string& requestId,
+               const std::string& error, int64_t timestamp) {
+            (void)channelId;
+            (void)error;
+            (void)timestamp;
+            if (store_) store_->markOutboxStatus(requestId, "failed");
+        });
+
+    // Same bookkeeping for the send() fallback path. Without these, a row
+    // broadcast over send() would sit "pending" forever and flushOutbox()
+    // would re-send it on every put().
+    modules().delivery_module.onMessageSent(
+        [this](const std::string& requestId, const std::string& messageHash, int64_t timestamp) {
+            (void)messageHash;
+            (void)timestamp;
+            if (store_) store_->markOutboxStatus(requestId, "sent");
+        });
+    modules().delivery_module.onMessageError(
+        [this](const std::string& requestId, const std::string& messageHash,
+               const std::string& error, int64_t timestamp) {
+            (void)messageHash;
+            (void)error;
+            (void)timestamp;
+            if (store_) store_->markOutboxStatus(requestId, "failed");
         });
 
     modules().storage_module.onStorageUploadProgress(
@@ -148,6 +347,11 @@ StdLogosResult CloudDataModuleImpl::put(const std::string& collectionId, const s
                                           const std::string& jsonStr) {
     if (!initialized_) return {false, {}, "cloud_data_module not initialized"};
 
+    // Opportunistic retry of anything still undelivered. Cheap in the normal
+    // case (idx_outbox_status, usually no rows) and keeps the outbox moving
+    // without this module owning a background thread.
+    flushOutbox();
+
     try {
         json parsed = json::parse(jsonStr, nullptr, false);
         if (parsed.is_discarded() || !parsed.is_object()) {
@@ -165,17 +369,10 @@ StdLogosResult CloudDataModuleImpl::put(const std::string& collectionId, const s
 
         const std::string topic = sync_engine::contentTopicForDoc(kAppName, kTopicVersion, collectionId, docId);
         for (const auto& op : ops) {
-            auto payload = sync_engine::encodeOp(collectionId, op);
-            StdLogosResult sendRes = modules().delivery_module.send(topic, payload);
-            if (sendRes.success) {
-                const std::string requestId = sendRes.value.get<std::string>();
-                store_->enqueueOutbox(requestId, topic, std::string(payload.begin(), payload.end()));
-            }
-            // A failed send is not fatal to put(): the local write already
-            // succeeded, and there is no retry-from-outbox scheduler in v1
-            // (see PLAN.md's outbox table — tracked but not yet driven by a
-            // retry loop). The op simply won't reach peers until the next
-            // successful broadcast touches the same field.
+            // A failed broadcast is not fatal to put(): the local write
+            // already succeeded, and broadcastOp() parks the op in the outbox
+            // either way, so the next flushOutbox() re-issues it.
+            broadcastOp(topic, sync_engine::encodeOp(collectionId, op));
         }
 
         maybeSnapshot(collectionId, docId);
@@ -215,6 +412,11 @@ StdLogosResult CloudDataModuleImpl::query(const std::string& collectionId, const
 StdLogosResult CloudDataModuleImpl::remove(const std::string& collectionId, const std::string& docId) {
     if (!initialized_) return {false, {}, "cloud_data_module not initialized"};
 
+    // Opportunistic retry of anything still undelivered. Cheap in the normal
+    // case (idx_outbox_status, usually no rows) and keeps the outbox moving
+    // without this module owning a background thread.
+    flushOutbox();
+
     try {
         CrdtOp op;
         {
@@ -226,11 +428,7 @@ StdLogosResult CloudDataModuleImpl::remove(const std::string& collectionId, cons
         documentChanged(collectionId, docId, materialized.value_or("{}"), "local");
 
         const std::string topic = sync_engine::contentTopicForDoc(kAppName, kTopicVersion, collectionId, docId);
-        auto payload = sync_engine::encodeOp(collectionId, op);
-        StdLogosResult sendRes = modules().delivery_module.send(topic, payload);
-        if (sendRes.success) {
-            store_->enqueueOutbox(sendRes.value.get<std::string>(), topic, std::string(payload.begin(), payload.end()));
-        }
+        broadcastOp(topic, sync_engine::encodeOp(collectionId, op));
 
         return {true, {}, ""};
     } catch (const std::exception& e) {
@@ -246,12 +444,14 @@ StdLogosResult CloudDataModuleImpl::subscribe(const std::string& collectionId, c
 
     store_->recordSubscription(topic, docId);
 
-    StdLogosResult subRes = modules().delivery_module.subscribe(topic);
-    if (!subRes.success) return subRes;
+    if (!joinTopic(topic)) return {false, {}, "failed to join the document's topic"};
+    if (!joinTopic(ptrTopic)) return {false, {}, "failed to join the collection's snapshot-pointer topic"};
 
-    StdLogosResult ptrRes = modules().delivery_module.subscribe(ptrTopic);
-    if (!ptrRes.success) return ptrRes;
+    // Cold-start history replay, if a store peer has been configured. Runs
+    // after the join so no op published between the two is missed.
+    backfillFromStore(collectionId, docId, topic);
 
+    flushOutbox();
     return {true, {}, ""};
 }
 
@@ -351,9 +551,17 @@ void CloudDataModuleImpl::beginSnapshotUpload(const std::string& collectionId, c
 void CloudDataModuleImpl::onUploadProgress(const std::string& payload) {
     json obj = json::parse(payload, nullptr, false);
     if (obj.is_discarded() || !obj.is_object()) return;
-    if (!obj.value("success", false)) return;
     const std::string sessionId = obj.value("sessionId", std::string());
     if (sessionId.empty()) return;
+
+    // storage_module v2.1.x reports failures through this callback where
+    // earlier versions could stay silent, so a failed upload has to release
+    // its pending-session entry rather than leaking one per failure.
+    if (!obj.value("success", false)) {
+        std::lock_guard<std::mutex> lock(pendingSessionsMutex_);
+        pendingUploads_.erase(sessionId);
+        return;
+    }
 
     std::string collectionId, docId;
     {
@@ -376,8 +584,12 @@ void CloudDataModuleImpl::onUploadProgress(const std::string& payload) {
     const std::string ptrText = ptr.dump();
     const std::vector<uint8_t> ptrBytes(ptrText.begin(), ptrText.end());
 
+    // Must go out the same way subscribe() joined this topic: a peer that
+    // joined the pointer topic as a channel would never see a plain send().
+    // Not outbox-tracked — a snapshot pointer is regenerable control traffic,
+    // not an op whose loss would cost data.
     const std::string ptrTopic = sync_engine::snapshotPointerTopic(kAppName, kTopicVersion, collectionId);
-    modules().delivery_module.send(ptrTopic, ptrBytes);
+    publish(ptrTopic, ptrBytes);
 }
 
 void CloudDataModuleImpl::onDownloadProgress(const std::string& payload) {

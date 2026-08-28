@@ -95,7 +95,7 @@ Embedded SQLite database under the module's own `data-dir` (separate from
 ```
 oplog(doc_id, field, op_id, hlc, peer_id, crdt_type, op_payload, causal_deps)
 documents(doc_id PK, collection, materialized_json, version, last_snapshot_cid)
-outbox(request_id, content_topic, payload, status)   -- tracks delivery_module.send() results
+outbox(request_id, content_topic, payload, status)   -- tracks broadcast results (status: pending|sent|failed)
 subscriptions(content_topic, doc_id, cursor)
 ```
 
@@ -107,14 +107,29 @@ authoritative and replayable. Reads are always served from
 
 - Local write → append to `oplog` → update `materialized_json` immediately
   (optimistic) → fire local `documentChanged` event → broadcast the op via
-  `modules().delivery_module.send(contentTopic, opBytes)`.
+  `modules().delivery_module.channelSend(channelId, opBytes)` on the doc's
+  reliable channel, falling back to `send(contentTopic, opBytes)` when the
+  node has no reliable channel manager.
 - Content topic per LIP-23 format, bucketed per the content-topics privacy
   guidance (hash doc/collection id, use first bytes as bucket — don't put
   raw ids in the topic string).
-- Subscribe via `modules().delivery_module.subscribe(topic)` per
-  collection/bucket; incoming `messageReceived` events decode an op, apply
-  it to the local CRDT state (idempotent by `op_id`), update
-  `materialized_json`, fire `documentChanged`.
+- Join per collection/bucket via `channelCreate(topic, topic, peerId)` —
+  the channel id *is* the content topic, so peers agree on it for free and
+  inbound routing is identical on both transports — falling back to
+  `subscribe(topic)`. Incoming `channelMessageReceived` (or
+  `messageReceived`) events decode an op, apply it to the local CRDT state
+  (idempotent by `op_id`), update `materialized_json`, fire
+  `documentChanged`.
+- `channelMessageSent`/`channelMessageError` (and `messageSent`/
+  `messageError` on the fallback path) resolve the matching `outbox` row.
+  Rows still `pending` or `failed` are re-issued by an opportunistic flush
+  at the top of `put`/`remove`/`subscribe`; a re-issued row moves to the new
+  request id, since `request_id` is the primary key.
+- Cold start can additionally replay history with
+  `storeQuery(jsonQuery, peerAddr, timeoutMs)` against a store peer supplied
+  via `setStorePeer()`, complementing the snapshot-pointer bootstrap: the
+  snapshot path needs some peer to have uploaded a snapshot, whereas
+  `storeQuery` reads raw history.
 - No stateful per-peer sync handshake — every op is self-contained and
   safe to apply out of order or more than once.
 - The delivery send envelope has an `ephemeral` flag
@@ -147,6 +162,7 @@ get(collectionId, docId)             -> StdLogosResult
 query(collectionId, filterJson)      -> StdLogosResult    // SQL against materialized view
 remove(collectionId, docId)          -> StdLogosResult    // CRDT tombstone, not hard delete
 subscribe(collectionId, docId)       -> StdLogosResult
+setStorePeer(peerAddr)               -> StdLogosResult    // store peer for cold-start backfill
 logos_events:
   documentChanged(collectionId, docId, json, origin)
 ```
@@ -188,9 +204,10 @@ Migration shape, assuming it's needed:
 - Existing documents migrate by importing current `materialized_json` as
   the initial state of a new Automerge document per doc_id — the old oplog
   is retained for audit/rollback but isn't required by the new engine.
-- Automerge's binary change format still broadcasts fine over
-  `delivery_module.send()` unchanged; the storage_module snapshot bridge
-  is unaffected (still "serialize full state → CID → pointer message").
+- Automerge's binary change format still broadcasts fine over the delivery
+  bridge unchanged (`channelSend`, or `send` on the fallback path); the
+  storage_module snapshot bridge is unaffected (still "serialize full state
+  → CID → pointer message").
 
 Not planned as a default swap — only pursued if one of the trigger
 conditions above becomes real.

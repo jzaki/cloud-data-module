@@ -4,6 +4,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -136,6 +137,20 @@ public:
     /// delivery_module subscriptions is not separately observable.
     StdLogosResult subscribe(const std::string& collectionId, const std::string& docId);
 
+    /// Sets the delivery_module store service peer used to backfill missed
+    /// ops on a cold start (see subscribe()). `peerAddr` is a multiaddress
+    /// such as `/ip4/127.0.0.1/tcp/60000/p2p/16Uiu2...`; passing an empty
+    /// string disables backfill, which is the default.
+    ///
+    /// This has to be supplied rather than discovered: delivery_module's
+    /// `getNodeInfo`/`getAvailableNodeInfoIDs` expose no store-peer list.
+    /// Note also that the node this module bootstraps joins no network (see
+    /// ensureDeliveryNodeStarted()), so backfill only does anything when the
+    /// host has given the delivery node real connectivity.
+    ///
+    /// The method is synchronous.
+    StdLogosResult setStorePeer(const std::string& peerAddr);
+
     /// This module's version, as declared in metadata.json.
     /// The method is synchronous.
     std::string moduleVersion() const;
@@ -193,6 +208,54 @@ private:
     // etc.) is logged and otherwise ignored: sync is best-effort and this
     // must never fail init().
     void ensureDeliveryNodeStarted();
+
+    // Reliable-channel bookkeeping. channelId is deliberately the content
+    // topic string itself: channel ids then agree across peers for free
+    // (they already agree on bucket topics, see sync_engine.h), and
+    // channelMessageReceived reports the channelId exactly where
+    // messageReceived reported the contentTopic, so inbound routing stays
+    // identical on both paths.
+    std::mutex channelsMutex_;
+    std::set<std::string> channels_;
+    // Latched false the first time channelCreate() fails, after which the
+    // module falls back to plain send()/subscribe(). Not hypothetical: this
+    // module tolerates a foreign-owned node, and on a kernel-only node every
+    // channel* call fails with "no reliable channel manager".
+    bool channelsAvailable_ = true;
+
+    std::mutex storePeerMutex_;
+    std::string storePeerAddr_;
+
+    // Creates (or re-opens) the reliable channel for `topic` unless one is
+    // already known. Returns false when channels are unavailable, which
+    // means the caller should use the send()/subscribe() fallback.
+    bool ensureChannel(const std::string& topic);
+
+    // Publishes one already-encoded payload on `topic`, over the topic's
+    // channel when available and plain send() otherwise. Returns the request
+    // id delivery_module issued, or "" if the publish call itself failed.
+    std::string publish(const std::string& topic, const std::vector<uint8_t>& payload);
+
+    // publish() + outbox bookkeeping. Never fails the caller: a broadcast
+    // failure only means the op waits for the next flushOutbox().
+    void broadcastOp(const std::string& topic, const std::vector<uint8_t>& payload);
+
+    // Joins `topic` for inbound messages, via a channel when available and
+    // subscribe() otherwise.
+    bool joinTopic(const std::string& topic);
+
+    // Re-sends every outbox row still pending/failed. Driven opportunistically
+    // from put()/remove()/subscribe() rather than by a background thread:
+    // this module has no event loop of its own, and the retry gap does not
+    // justify introducing one.
+    void flushOutbox();
+
+    // Replays historical ops for (collectionId, docId) from the configured
+    // store peer. Best-effort and non-fatal in every failure mode; storeQuery
+    // is flagged upstream as a kernel-backed API that may change without a
+    // deprecation cycle.
+    void backfillFromStore(const std::string& collectionId, const std::string& docId,
+                            const std::string& topic);
 
     void handleIncomingOp(const std::vector<uint8_t>& payload);
     void handleSnapshotPointer(const std::vector<uint8_t>& payload);
