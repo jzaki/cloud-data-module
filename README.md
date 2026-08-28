@@ -131,9 +131,28 @@ up:
 
 ```bash
 nix build                    # build the module
-nix build .#unit-tests -L    # run unit tests
-nix flake check -L           # all checks
+nix build .#unit-tests -L    # run unit tests   (KNOWN BROKEN, see below)
+nix flake check -L           # all checks       (KNOWN BROKEN, see below)
 ```
+
+`nix build` works. The two test commands do not compile, and did not before
+the delivery v0.2.1 / storage v2.1.2 upgrade either — the failure is in the
+build harness, not in this module's sources.
+
+`mkLogosModuleTests.nix` does not generate dependency wrappers; it copies
+each dependency's own `${dep}/include`, which is Qt-style
+(`QString`/`QByteArray`). This module is std-style
+(`StdLogosResult`/`std::string`) because `metadata.json` declares
+`"interface": "universal"`, so every `modules().delivery_module.*` /
+`modules().storage_module.*` call fails to convert. The main build does not
+hit this because `logos-plugin-qt`'s `buildPlugin` *generates* the wrappers
+(`api-style=lp`) instead of copying them.
+
+The `preConfigure` hook in `flake.nix` cannot bridge it: `--general-only`
+suppresses dependency-wrapper generation, and the `logos-cpp-generator` on
+the test derivation's PATH has no `--api-style` flag at all. The fix belongs
+upstream in `mkLogosModuleTests.nix`, which should generate dependency
+wrappers in the consuming module's api style the way `buildPlugin` does.
 
 The CMake build needs `LOGOS_MODULE_BUILDER_ROOT` set (provided by the Nix
 build via `logos-module-builder`).
