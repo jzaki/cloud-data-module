@@ -7,11 +7,12 @@
 #include "cloud_data_core/crdt.h"
 
 /// Pure protocol logic for the delivery_module bridge (see PLAN.md "Sync
-/// engine"): content-topic derivation and the op wire format. Deliberately
-/// has no dependency on LogosModuleContext / modules() — the actual
-/// delivery_module.send()/subscribe()/on("messageReceived", ...) calls live
-/// in CloudDataModuleImpl (cloud_data_module_plugin.cpp), which calls into
-/// these free functions to build topics and encode/decode payloads.
+/// engine"): content-topic derivation and the op wire format. Free
+/// functions with no state and, like the rest of cloud_data_core, no
+/// dependency on the Logos SDK — CloudDataEngine calls into these to build
+/// topics and encode/decode payloads, then hands the result to its
+/// Transport (see transport.h), whose module-side implementation is what
+/// actually reaches delivery_module.
 ///
 /// Content-topic bucketing follows the privacy guidance in
 /// logos-docs "About content topics": don't put a raw doc_id in the topic

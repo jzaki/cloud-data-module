@@ -26,14 +26,18 @@
 /// the same `delivery_module`/`storage_module` dependencies can embed the
 /// engine with its own identity via `cloud_data_core::EngineConfig`.
 ///
-/// **Node lifecycle is out of scope for this module.** `delivery_module`
-/// and `storage_module` are shared singletons (see
-/// forum-sample-app's use-delivery-module skill): this module never calls
-/// their `createNode`/`start`, only `subscribe`/`send`/`upload*`/
-/// `download*`. Some other module or the hosting app is expected to have
-/// already created and started both nodes; if neither has, sync/durability
-/// calls made by this module simply fail (local put/get/query/remove still
-/// work — they never touch the network).
+/// **Node lifecycle** (see README "Node lifecycle"): `delivery_module` and
+/// `storage_module` are shared singletons (see forum-sample-app's
+/// use-delivery-module skill), and this module treats the two differently.
+/// It never calls `storage_module`'s `createNode`/`start` — only
+/// `upload*`/`download*` — since a storage node is something the user
+/// brings up via that module's own UI app. For `delivery_module` it does
+/// bootstrap a node, but only if no other loaded module already owns one:
+/// init() calls ensureDeliveryNodeStarted(), which probes by attempting
+/// `createNode()` and only calls `start()` on its own success. Either way
+/// this is best-effort — if no node ends up running, sync/durability calls
+/// simply fail and local put/get/query/remove still work, since they never
+/// touch the network.
 ///
 /// Reads are always served from the local SQLite-backed materialized view
 /// (`CloudDataStore`) — instant and offline-capable. Writes are optimistic:
@@ -58,8 +62,7 @@ public:
     /// storage_module is not started here: per the module's own lifecycle
     /// expectations, a storage node is something the user brings up via
     /// storage_module's own UI app, not something an embedding module
-    /// starts on their behalf (see README "Node lifecycle is out of
-    /// scope").
+    /// starts on their behalf (see README "Node lifecycle").
     ///
     /// The method is synchronous.
     bool init(const std::string& dataDir, const std::string& peerId);
@@ -87,10 +90,11 @@ public:
     /// fields) into (collectionId, docId): applies it to local CRDT state
     /// immediately, persists the generated ops to the oplog, updates the
     /// materialized view, fires documentChanged(origin="local"), then
-    /// broadcasts each op via delivery_module.send() on the doc's bucketed
-    /// content topic (see sync_engine.h). The broadcast is best-effort —
-    /// put() does not wait for it, and a delivery_module send failure does
-    /// not undo the local write (outbox tracks it for retry bookkeeping;
+    /// broadcasts each op on the doc's bucketed content topic (see
+    /// sync_engine.h) — over a delivery_module reliable channel when the
+    /// node has one, and via plain send() otherwise. The broadcast is
+    /// best-effort: put() does not wait for it, and a send failure does not
+    /// undo the local write (the outbox tracks it for retry bookkeeping;
     /// see PLAN.md "Local store").
     ///
     /// Returns StdLogosResult::success = true once the local write and
@@ -137,6 +141,10 @@ public:
     /// snapshot instead of waiting for a full op replay over gossip.
     /// Delivers future changes via documentChanged(origin="remote"); does
     /// not replay past changes (use get()/query() for current state).
+    ///
+    /// If a store peer has been configured with setStorePeer(), this also
+    /// backfills missed ops for the document from that peer inline, before
+    /// returning. Best-effort and non-fatal in every failure mode.
     ///
     /// Returns StdLogosResult::success = true once both subscriptions are
     /// requested. The method is synchronous; completion of the underlying
