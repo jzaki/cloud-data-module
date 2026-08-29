@@ -9,45 +9,85 @@ Automerge/Yrs, and the trade-offs that decision carries.
 
 ## Architecture
 
-- **`src/hlc.{h,cpp}`** — a Hybrid Logical Clock: physical time plus a
+The tree is split in two: a framework-agnostic engine library under `lib/`,
+and the thin Logos module that wraps it under `src/`. The split exists so
+another module with the same `delivery_module`/`storage_module` dependencies
+can embed the engine under its own identity (see [Reusing the engine](#reusing-the-engine)).
+
+### `lib/` — `cloud_data_core`, the engine
+
+An ordinary internal CMake static library (`lib/CMakeLists.txt`), linking
+nothing from the Logos SDK.
+
+- **`hlc.{h,cpp}`** — a Hybrid Logical Clock: physical time plus a
   logical counter, with `(hlc, peer_id)` as the deterministic tiebreak used
   everywhere two concurrent writes need a total order.
-- **`src/crdt.{h,cpp}`** — the three hand-rolled CRDT types (LWW-Register,
+- **`crdt.{h,cpp}`** — the three hand-rolled CRDT types (LWW-Register,
   OR-Set, PN-Counter) and `CrdtDocument`, which merges them into a flat
   per-field document. Every op is idempotent by `opId`, so it's safe to
   apply out of order or more than once — there is no stateful per-peer sync
   handshake anywhere in this module.
-- **`src/store.{h,cpp}`** — the embedded SQLite-backed local store
+- **`store.{h,cpp}`** — the embedded SQLite-backed local store
   (`oplog`/`documents`/`outbox`/`subscriptions`, plus a `peer_sequence`
   table for restart-safe op/tag ids). Reads are always served from
   `documents.materialized_json`; `oplog` is authoritative and replayable.
-- **`src/sync_engine.{h,cpp}`** — pure protocol logic: LIP-23 content-topic
+- **`sync_engine.{h,cpp}`** — pure protocol logic: LIP-23 content-topic
   derivation (bucketed by a stable hash of `doc_id`, per the
   [content-topics privacy guidance](https://docs.logos.co/messaging/concepts/content-topics))
-  and the JSON wire format for a `CrdtOp`. Has no dependency on
-  `LogosModuleContext`.
-- **`src/cloud_data_module_plugin.{h,cpp}`** — `CloudDataModuleImpl`, the
-  module's public API and the only place that calls `modules()`. Publishes
-  ops over `delivery_module`'s **reliable channels**, using the channel's
-  content topic as its channel id so channel ids agree across peers without
-  extra coordination and inbound routing (regular ops vs snapshot-pointer
-  control messages, by topic shape) works the same on either path. Falls
-  back to plain `send`/`subscribe` when `channelCreate` fails, which is what
-  a kernel-only delivery node does. Also wires `storage_module`'s
-  upload/download progress events for the periodic snapshot-then-CID-pointer
-  durability bridge.
+  and the JSON wire format for a `CrdtOp`. Free functions only, no state.
+- **`transport.h` / `blob_store.h`** — the two abstract interfaces the
+  embedding module supplies adapters for. Both are outbound-only and speak
+  raw bytes: inbound delivery is not modelled as an interface callback,
+  because `delivery_module`'s `messageReceived` and `storage_module`'s
+  progress events are node-wide firehoses, not per-call callbacks. The
+  embedding module feeds those events straight into `CloudDataEngine`.
+- **`engine.{h,cpp}`** — `CloudDataEngine`, which owns the store and the
+  clock and orchestrates everything else: CRUD, the outbox and its
+  opportunistic flush, cold-start backfill, and the periodic
+  snapshot-then-CID-pointer durability bridge. It also owns the
+  transport *policy* — publish over a `delivery_module` **reliable
+  channel**, using the content topic as the channel id so channel ids agree
+  across peers without extra coordination, and latch back to plain
+  `send`/`subscribe` once `channelCreate` fails, which is what a kernel-only
+  delivery node does. Inbound routing (regular ops vs snapshot-pointer
+  control messages, by topic shape) is identical on either path. That policy
+  lives here rather than in the adapter because every module embedding this
+  library talks to the same `delivery_module` and would otherwise repeat it
+  verbatim.
+
+### `src/` — the Logos module wrapper
+
+Exactly the Logos-framework glue, and nothing else.
+
+- **`cloud_data_module_plugin.{h,cpp}`** — `CloudDataModuleImpl`, the
+  module's public API: `LogosModuleContext`, `EngineResult` →
+  `StdLogosResult` translation, the `documentChanged` `logos_event`, the
+  `onContextReady()` event wiring, and delivery-node lifecycle (see below).
+  Each public method is a one-line delegation to the engine.
+- **`delivery_module_transport.{h,cpp}`** / **`storage_module_blob_store.{h,cpp}`**
+  — the two adapters implementing `Transport` / `BlobStore` against
+  `modules().delivery_module` and `modules().storage_module`. Each method is
+  a 1:1 forwarder; what the adapters *do* own is their dependency's wire
+  format — `channelExists()`'s verbatim `"true"`/`"false"` string, the
+  `storeQuery` envelope, and the JSON-plus-base64 encoding of
+  `storage_module`'s three progress/completion events.
+- **`base64.{h,cpp}`** — a minimal RFC 4648 decoder shared by both
+  adapters. In `src/` rather than `lib/` deliberately: it exists because
+  both dependencies base64-encode payloads on the wire, which is
+  module-specific wire-format knowledge, not something the engine carries.
 
 ## Public API
 
 ```
-init(dataDir, peerId)                       -> bool
-declareSchema(collectionId, schemaJson)      -> StdLogosResult
-put(collectionId, docId, json)               -> StdLogosResult   // optimistic local write
-get(collectionId, docId)                     -> StdLogosResult
-query(collectionId, filterJson)               -> StdLogosResult   // field-equality filter over materialized_json
-remove(collectionId, docId)                   -> StdLogosResult   // CRDT tombstone, not a hard delete
-subscribe(collectionId, docId)                -> StdLogosResult
-setStorePeer(peerAddr)                        -> StdLogosResult   // store peer for cold-start backfill; off by default
+init(dataDir, peerId)                   -> bool
+declareSchema(collectionId, schemaJson) -> StdLogosResult   // pin per-field CRDT types
+put(collectionId, docId, json)          -> StdLogosResult   // optimistic local write
+get(collectionId, docId)                -> StdLogosResult
+query(collectionId, filterJson)         -> StdLogosResult   // field-equality filter over materialized_json
+remove(collectionId, docId)             -> StdLogosResult   // CRDT tombstone, not a hard delete
+subscribe(collectionId, docId)          -> StdLogosResult
+setStorePeer(peerAddr)                  -> StdLogosResult   // store peer for cold-start backfill; off by default
+moduleVersion()                         -> string          // as declared in metadata.json
 logos_events:
   documentChanged(collectionId, docId, json, origin)   // origin: "local" | "remote"
 ```
@@ -58,6 +98,33 @@ a `{"$counterDelta": N}` object infers a PN-Counter delta; anything else
 infers LWW-Register) unless pinned ahead of time with `declareSchema()` —
 see the Doxygen comments in `src/cloud_data_module_plugin.h` for the full
 contract of each method.
+
+## Reusing the engine
+
+Everything except the Logos glue lives in `cloud_data_core`, so a different
+module with the same `delivery_module`/`storage_module` dependencies can
+embed the engine rather than fork it. What it has to supply:
+
+1. A `cloud_data_core::EngineConfig` with its own `appName` — that string is
+   the LIP-23 content-topic app segment, so it is what keeps two embedders'
+   topics from colliding. This module passes `"cloud-data"`. The remaining
+   fields (`topicVersion`, `snapshotOpThreshold`, `storageChunkSize`,
+   `storeQueryTimeoutMs`) have working defaults.
+2. A `Transport` and a `BlobStore` implementation. Against these same two
+   dependencies, `src/delivery_module_transport.*` and
+   `src/storage_module_blob_store.*` can be reused as-is; against different
+   ones, they are the reference for what an adapter owes the engine.
+3. Event wiring: forward the transport's inbound messages to
+   `handleIncomingMessage()`, its send outcomes to `onOutboxResolved()`, and
+   the blob store's progress/completion events to the three `onBlob*()`
+   methods. `CloudDataModuleImpl::onContextReady()` is the worked example.
+4. A `setOnDocumentChanged()` callback, which is where the engine reports
+   every materialized-state change for the embedder to re-emit as its own
+   event.
+
+The engine deliberately does *not* take on node lifecycle — bringing up a
+`delivery_module` node is the embedder's call, and stays in the wrapper (see
+below).
 
 ## Node lifecycle
 
@@ -156,3 +223,9 @@ wrappers in the consuming module's api style the way `buildPlugin` does.
 
 The CMake build needs `LOGOS_MODULE_BUILDER_ROOT` set (provided by the Nix
 build via `logos-module-builder`).
+
+One wrinkle when adding a source file to `lib/src/`: it has to be listed in
+**both** `lib/CMakeLists.txt` and `tests/CMakeLists.txt`. The production
+build links the `cloud_data_core` library target, but `logos_test()` builds
+one flat executable from `MODULE_SOURCES` and does not consume that target,
+so the test target names `lib/src`'s files directly.

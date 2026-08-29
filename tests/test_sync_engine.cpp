@@ -1,5 +1,7 @@
 #include <logos_test.h>
-#include "../src/sync_engine.h"
+#include "cloud_data_core/sync_engine.h"
+
+using namespace cloud_data_core;
 
 LOGOS_TEST(content_topic_is_deterministic_for_same_doc_id) {
     std::string t1 = sync_engine::contentTopicForDoc("app", 1, "notes", "doc1");
@@ -28,6 +30,33 @@ LOGOS_TEST(content_topic_buckets_different_doc_ids_but_stays_bounded) {
     // not they land in the same bucket.
     LOGOS_ASSERT_TRUE(topicA.rfind("/app/1/notes-", 0) == 0);
     LOGOS_ASSERT_TRUE(topicB.rfind("/app/1/notes-", 0) == 0);
+}
+
+LOGOS_TEST(content_topic_without_bucketing_is_collection_wide) {
+    // bucketBytes == 0: no doc-derived segment, and no trailing separator
+    // left behind where the bucket used to be.
+    std::string topic = sync_engine::contentTopicForDoc("app", 1, "notes", "doc1", 0);
+    LOGOS_ASSERT_EQ(topic, std::string("/app/1/notes/proto"));
+}
+
+LOGOS_TEST(content_topic_without_bucketing_is_same_for_every_doc) {
+    // The point of the mode: one topic carries the whole collection, so a
+    // subscriber joins once and receives every doc's ops.
+    std::string topicA = sync_engine::contentTopicForDoc("app", 1, "notes", "doc-aaa", 0);
+    std::string topicB = sync_engine::contentTopicForDoc("app", 1, "notes", "doc-bbb", 0);
+    LOGOS_ASSERT_EQ(topicA, topicB);
+    LOGOS_ASSERT_TRUE(topicA.find("doc-aaa") == std::string::npos);
+    LOGOS_ASSERT_TRUE(topicB.find("doc-bbb") == std::string::npos);
+}
+
+LOGOS_TEST(unbucketed_topic_still_routes_apart_from_snapshot_pointers) {
+    // Inbound routing is by topic shape alone (see isSnapshotPointerTopic),
+    // so dropping the bucket must not collapse the two topic families.
+    std::string docTopic = sync_engine::contentTopicForDoc("app", 1, "notes", "doc1", 0);
+    std::string ptrTopic = sync_engine::snapshotPointerTopic("app", 1, "notes");
+    LOGOS_ASSERT_NE(docTopic, ptrTopic);
+    LOGOS_ASSERT_FALSE(sync_engine::isSnapshotPointerTopic(docTopic));
+    LOGOS_ASSERT_TRUE(sync_engine::isSnapshotPointerTopic(ptrTopic));
 }
 
 LOGOS_TEST(snapshot_pointer_topic_is_distinct_from_doc_topics) {

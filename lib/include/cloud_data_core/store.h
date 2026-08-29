@@ -7,13 +7,15 @@
 #include <string>
 #include <vector>
 
-#include "crdt.h"
-#include "hlc.h"
+#include "cloud_data_core/crdt.h"
+#include "cloud_data_core/hlc.h"
 
 struct sqlite3;
 struct sqlite3_stmt;
 
-/// One row parked in `outbox` — a broadcast the sync engine still needs to
+namespace cloud_data_core {
+
+/// One row parked in `outbox` — a broadcast CloudDataEngine still needs to
 /// (re)issue or is waiting to hear the outcome of. `status` moves to "sent"
 /// or "failed" when delivery_module reports the outcome via
 /// channelMessageSent / channelMessageError.
@@ -83,8 +85,8 @@ public:
     ///     so this JSON shape is the only way to drive a PN-Counter field.
     ///   - anything else (string/number/bool/null) -> LWW-Register.
     ///
-    /// Returns the ops that were generated, for the caller (sync engine) to
-    /// broadcast via delivery_module.
+    /// Returns the ops that were generated, for the caller
+    /// (CloudDataEngine) to broadcast over its Transport.
     std::vector<CrdtOp> put(const std::string& collectionId, const std::string& docId,
                              const std::string& json, const std::string& peerId,
                              HybridLogicalClock& clock);
@@ -101,7 +103,7 @@ public:
     /// Returns the materialized JSON for (collectionId, docId), or
     /// std::nullopt if never written or fully unknown locally. A tombstoned
     /// (removed) document still returns its JSON with `"$deleted": true` —
-    /// callers (the plugin's get()) decide whether that counts as "found".
+    /// callers (CloudDataEngine::get()) decide whether that counts as "found".
     std::optional<std::string> get(const std::string& collectionId, const std::string& docId);
 
     /// Runs `filterJson` as a simple field-equality filter (`{"field":
@@ -133,7 +135,7 @@ public:
     void deleteOutbox(const std::string& requestId);
     /// Every row still awaiting delivery: both "pending" (issued, no outcome
     /// reported yet) and "failed" (delivery_module reported an error). Both
-    /// are re-issued by the sync engine's opportunistic outbox flush.
+    /// are re-issued by CloudDataEngine's opportunistic outbox flush.
     std::vector<OutboxEntry> pendingOutbox();
 
     // --- Subscriptions bookkeeping ------------------------------------------
@@ -162,3 +164,5 @@ private:
     void persistOp(const CrdtOp& op, const std::string& collectionId);
     void persistMaterialized(const std::string& collectionId, const std::string& docId, const CrdtDocument& doc);
 };
+
+} // namespace cloud_data_core

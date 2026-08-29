@@ -35,6 +35,18 @@ Internally: `CloudDataModuleImpl : public LogosModuleContext`, same
 `StdLogosResult` / `logos_events:` idiom as `delivery_module` and
 `storage_module`, so it composes naturally for anyone already using those.
 
+**Amended during implementation:** everything below the Logos glue was
+pulled out into `cloud_data_core`, a plain-C++ static library under `lib/`
+that links nothing from the Logos SDK. `CloudDataModuleImpl` shrank to
+`StdLogosResult` translation, `logos_events`, `modules()` wiring and node
+lifecycle, plus two adapters implementing the library's `Transport` and
+`BlobStore` interfaces against `delivery_module`/`storage_module`. The
+motivation is reuse: a second module over the same two dependencies (a
+forum store, say) can embed the engine under its own identity via
+`cloud_data_core::EngineConfig` instead of forking it. Everything else in
+this document describes the engine and is unaffected by where it lives —
+see the README's Architecture section for the as-built file layout.
+
 ## CRDT decision: Option 3 — hand-rolled minimal CRDT set
 
 Considered three options: Automerge (via `automerge-c`), Yrs/Y-CRDT (via
@@ -157,15 +169,25 @@ authoritative and replayable. Reads are always served from
 ## Public API (v1)
 
 ```
-put(collectionId, docId, json)       -> StdLogosResult   // optimistic local write
-get(collectionId, docId)             -> StdLogosResult
-query(collectionId, filterJson)      -> StdLogosResult    // SQL against materialized view
-remove(collectionId, docId)          -> StdLogosResult    // CRDT tombstone, not hard delete
-subscribe(collectionId, docId)       -> StdLogosResult
-setStorePeer(peerAddr)               -> StdLogosResult    // store peer for cold-start backfill
+init(dataDir, peerId)                   -> bool
+declareSchema(collectionId, schemaJson) -> StdLogosResult   // pin per-field CRDT types
+put(collectionId, docId, json)          -> StdLogosResult   // optimistic local write
+get(collectionId, docId)                -> StdLogosResult
+query(collectionId, filterJson)         -> StdLogosResult   // field-equality filter over the materialized view
+remove(collectionId, docId)             -> StdLogosResult   // CRDT tombstone, not hard delete
+subscribe(collectionId, docId)          -> StdLogosResult
+setStorePeer(peerAddr)                  -> StdLogosResult   // store peer for cold-start backfill
 logos_events:
   documentChanged(collectionId, docId, json, origin)
 ```
+
+`declareSchema` was added during implementation: type inference from a JSON
+value's shape cannot distinguish "a number" from "a counter", so pinning a
+field as PN-Counter needs an explicit declaration. `query` landed as a
+field-equality filter rather than arbitrary SQL — enough for the stated
+scope, and it keeps a caller-supplied string out of the SQL text. The
+README is the reference for the as-built surface; this section records the
+intent.
 
 ## Deferred / explicitly out of scope for v1
 

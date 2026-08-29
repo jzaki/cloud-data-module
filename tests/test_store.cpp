@@ -1,9 +1,11 @@
 #include <logos_test.h>
-#include "../src/store.h"
+#include "cloud_data_core/store.h"
 
 #include <algorithm>
 #include <cstdlib>
 #include <nlohmann/json.hpp>
+
+using namespace cloud_data_core;
 
 using json = nlohmann::json;
 
