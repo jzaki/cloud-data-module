@@ -28,6 +28,11 @@ struct EngineConfig {
     /// original cloud_data_module wrapper supplies "cloud-data" here.
     std::string appName;
     int topicVersion = 1;
+    /// Doc-id bucket width for content-topic derivation. 0 means one topic
+    /// per collection; see sync_engine::contentTopicForDoc for the trade-off.
+    /// Spelled as a literal rather than sync_engine::kDefaultBucketBytes so
+    /// this header keeps out of sync_engine.h.
+    int bucketBytes = 1;
     /// Number of ops applied to a document (local or remote) before a full
     /// snapshot is pushed to the blob store (see maybeSnapshot / PLAN.md
     /// "Durability / bootstrap bridge").

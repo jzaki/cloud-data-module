@@ -38,6 +38,15 @@ constexpr int kDefaultBucketBytes = 1;
 
 /// LIP-23 content topic for a collection/doc-id bucket:
 /// `/{appName}/{version}/{collectionId}-{bucketHex}/proto`.
+///
+/// `bucketBytes == 0` disables bucketing entirely: the doc-derived segment
+/// is dropped and the whole collection shares `/{appName}/{version}/{collectionId}/proto`.
+/// That is *stronger* on the privacy axis this bucketing exists for — the
+/// topic then carries nothing derived from any doc_id at all — and what it
+/// trades away instead is scope: every subscriber to the collection receives
+/// every doc's ops. Right for a broadcast-shaped app (a forum, where every
+/// peer wants every post) and wrong for the private-per-document case, which
+/// is why kDefaultBucketBytes stays 1.
 std::string contentTopicForDoc(const std::string& appName, int version,
                                 const std::string& collectionId, const std::string& docId,
                                 int bucketBytes = kDefaultBucketBytes);

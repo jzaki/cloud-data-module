@@ -185,7 +185,8 @@ EngineResult CloudDataEngine::put(const std::string& collectionId, const std::st
         }
 
         const std::string topic = sync_engine::contentTopicForDoc(config_.appName, config_.topicVersion,
-                                                                    collectionId, docId);
+                                                                    collectionId, docId,
+                                                                    config_.bucketBytes);
         for (const auto& op : ops) {
             // A failed broadcast is not fatal to put(): the local write
             // already succeeded, and broadcastOp() parks the op in the outbox
@@ -242,7 +243,8 @@ EngineResult CloudDataEngine::remove(const std::string& collectionId, const std:
         }
 
         const std::string topic = sync_engine::contentTopicForDoc(config_.appName, config_.topicVersion,
-                                                                    collectionId, docId);
+                                                                    collectionId, docId,
+                                                                    config_.bucketBytes);
         broadcastOp(topic, sync_engine::encodeOp(collectionId, op));
 
         return {true, {}, ""};
@@ -253,7 +255,8 @@ EngineResult CloudDataEngine::remove(const std::string& collectionId, const std:
 
 EngineResult CloudDataEngine::subscribe(const std::string& collectionId, const std::string& docId) {
     const std::string topic = sync_engine::contentTopicForDoc(config_.appName, config_.topicVersion,
-                                                                collectionId, docId);
+                                                                collectionId, docId,
+                                                                config_.bucketBytes);
     const std::string ptrTopic = sync_engine::snapshotPointerTopic(config_.appName, config_.topicVersion,
                                                                      collectionId);
 

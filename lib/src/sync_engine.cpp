@@ -20,6 +20,11 @@ uint64_t fnv1a64(const std::string& s) {
 }
 
 std::string hexBucket(const std::string& docId, int bucketBytes) {
+    // No bucketing at all: one topic per collection (see sync_engine.h). Has
+    // to be handled before the shift below — at bucketBytes == 0 that shift
+    // is 64, and shifting a uint64_t by its own width is undefined.
+    if (bucketBytes <= 0) return "";
+
     uint64_t hash = fnv1a64(docId);
     // Take the top `bucketBytes` bytes of the 64-bit hash.
     const int shift = 64 - bucketBytes * 8;
@@ -37,8 +42,11 @@ namespace cloud_data_core::sync_engine {
 std::string contentTopicForDoc(const std::string& appName, int version,
                                 const std::string& collectionId, const std::string& docId,
                                 int bucketBytes) {
-    return "/" + appName + "/" + std::to_string(version) + "/" + collectionId + "-" +
-           hexBucket(docId, bucketBytes) + "/proto";
+    const std::string bucket = hexBucket(docId, bucketBytes);
+    // Drop the separator along with the bucket, so an unbucketed collection
+    // reads `/app/1/notes/proto` rather than a trailing-dash `/app/1/notes-/proto`.
+    return "/" + appName + "/" + std::to_string(version) + "/" + collectionId +
+           (bucket.empty() ? "" : "-" + bucket) + "/proto";
 }
 
 std::string snapshotPointerTopic(const std::string& appName, int version, const std::string& collectionId) {
