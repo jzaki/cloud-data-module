@@ -229,3 +229,8 @@ One wrinkle when adding a source file to `lib/src/`: it has to be listed in
 build links the `cloud_data_core` library target, but `logos_test()` builds
 one flat executable from `MODULE_SOURCES` and does not consume that target,
 so the test target names `lib/src`'s files directly.
+
+
+---
+
+> This is an independent community project intended to demonstrate some of the capabilities and potential uses of the Logos technology stack. It has been developed independently by its contributor(s) and is not built for, on behalf of, or as part of the work of Logos or the Institute of Free Technology. It has not been reviewed, audited, approved, or endorsed by Logos or the Institute of Free Technology. The project, including its code, documentation, views, and functionality, is the sole responsibility of its contributor(s) and should not be attributed to Logos or the Institute of Free Technology.
