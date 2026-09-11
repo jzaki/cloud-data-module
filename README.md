@@ -180,6 +180,18 @@ up:
   document's full op history as one `uploadChunk()` call; a document whose
   history outgrows what a single chunk can carry needs real multi-chunk
   streaming, not implemented yet.
+- **Snapshot op counter is not persisted.** `snapshotOpCount_` lives in
+  memory; a restart resets every doc's count to zero, so a doc closed at
+  N-1 ops needs another full `snapshotOpThreshold` ops before its first
+  snapshot. Pre-restart ops are still included when a snapshot eventually
+  fires (it uploads the full history), they just never trigger one.
+- **Snapshots accumulate; nothing is released.** Every snapshot re-uploads
+  the document's full op history, every peer snapshots on its own counter,
+  and the previous CID is never tracked or dropped (PLAN.md's
+  `documents.last_snapshot_cid` is not implemented). Stored bytes for a
+  long-lived document therefore grow quadratically in op count. The fix is
+  one of: record and release the prior CID, snapshot compacted CRDT state
+  instead of raw history, or elect a single snapshotting peer.
 - **Outbox retry is opportunistic, not scheduled.** `outbox` rows are now
   resolved by `delivery_module`'s `channelMessageSent`/`channelMessageError`
   (and `messageSent`/`messageError` on the fallback path), and re-issued by
