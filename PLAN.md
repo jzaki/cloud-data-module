@@ -13,6 +13,53 @@ top of three existing Logos modules:
 None of the three gives you a mutable per-document address, a query
 interface, or conflict resolution. This module fills that gap.
 
+## Why all three: storage/messaging permutations
+
+What each simpler combination of local storage, messaging and remote
+storage gives up, and why this module uses all three.
+
+| # | Configuration | Survives app restart | Peers see live changes | Catch up on changes missed while offline | New peer bootstraps when all original peers are offline | Write while offline | Merge needed |
+|---|---|---|---|---|---|---|---|
+| 1 | No storage (in-memory) | no | no | no | no | n/a | no |
+| 2 | Local storage only | yes | no | no | no | yes | no |
+| 3 | Messaging, simple pub/sub | no | yes, while both open | no | no | no, lost | yes |
+| 4 | Messaging + request/response (`storeQuery` / reliable channel) | no | yes | only what a store node caught, within its retention | only if a store node holds it | no | yes |
+| 5 | Messaging + local storage | yes | yes | yes, from any online peer that has it (outbox retry) | no | yes, queued | yes |
+| 6 | Messaging + remote storage | remotely only | yes | coarse: latest snapshot, up to N ops stale | yes, if a snapshot exists *and* its pointer can be found | no | yes |
+| 7 | Messaging + local + remote storage (**this module**) | yes | yes | live ops + outbox + snapshot | yes | yes | yes |
+
+1. **No storage** — every app instance is an island and forgets everything
+   on close.
+2. **Local only** — durable but private; two instances of the same app
+   never agree.
+3. **Simple messaging** — real-time only. A message sent while you're closed
+   is gone; no history, no durability; with two writers you already need
+   CRDT/merge semantics.
+4. **Messaging + request/response** — you can ask a peer or store node for
+   what you missed, but only if *it* was online to catch it and still has
+   it. History is as durable as the best-connected peer's retention window.
+5. **Messaging + local storage** — each peer is its own history. Offline
+   writes queue (outbox) and re-broadcast; a returning peer catches up from
+   any peer that's online. The gap: if every peer that has the data is
+   offline, a new peer gets nothing.
+6. **Messaging + remote storage** — durable and bootstrappable, but
+   content-addressed storage has no mutable "latest" key, so the *pointer*
+   to the newest snapshot has to travel over messaging — and a missed
+   pointer message means you can't find the blob. Snapshots are also coarse
+   (every N ops), so the freshest tail lives only in messages.
+7. **All three** — each layer covers the other two's gap: local store =
+   offline writes + own history; messaging = real-time + outbox catch-up
+   from live peers; remote storage = cold bootstrap when no peer with
+   history is online. Cost: three dependencies, snapshot upload
+   bandwidth/accumulation, and the pointer-discovery problem from (6) still
+   applies to a peer that missed the pointer.
+
+| Layer | Responsible for | Explicitly *not* asked to do |
+|---|---|---|
+| Local SQLite | offline reads/writes, own op history, outbox | sharing with anyone |
+| `delivery_module` | real-time propagation, catch-up from live peers, snapshot-pointer discovery | durability |
+| `storage_module` | durability, cold bootstrap | mutable addressing, real-time |
+
 ## Module shape
 
 Scaffolded as a **universal** Logos Core module (`logos-module-builder`,
